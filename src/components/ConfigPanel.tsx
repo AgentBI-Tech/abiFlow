@@ -5,9 +5,9 @@
 import { useEffect, useState } from "react";
 import {
   configGet, configSet, mcpServerList, mcpServerAdd, mcpServerRemove, secretsEnvPath,
-  builtinToolsInstall,
+  builtinToolsInstall, mcpDiscover, mcpImportTools,
   errMessage,
-  type McpServerInfo,
+  type McpServerInfo, type DiscoveredTool,
 } from "../lib/ipc";
 import { currentTheme, saveTheme, type Theme } from "../lib/theme";
 
@@ -19,6 +19,33 @@ export default function ConfigPanel({ onError }: { onError: (s: string) => void 
   const [secretsPath, setSecretsPath] = useState("");
   const [busy, setBusy] = useState("");
   const [theme, setTheme] = useState<Theme>(currentTheme());
+  // MCP 工具发现：每个 server 独立展开；selected 存勾选的工具名集合。
+  const [discoverFor, setDiscoverFor] = useState("");
+  const [discovered, setDiscovered] = useState<DiscoveredTool[]>([]);
+  const [selectedTools, setSelectedTools] = useState<string[]>([]);
+
+  const discover = async (serverId: string) => {
+    setBusy(`discover:${serverId}`);
+    try {
+      const tools = await mcpDiscover(serverId);
+      setDiscovered(tools);
+      setSelectedTools(tools.map((t) => t.name)); // 默认全选，用户可取消
+      setDiscoverFor(serverId);
+      onError("");
+    } catch (e) { onError(errMessage(e)); }
+    finally { setBusy(""); }
+  };
+  const importSelected = async (serverId: string) => {
+    const picked = discovered.filter((t) => selectedTools.includes(t.name));
+    if (!picked.length) { onError("请先勾选要导入的工具"); return; }
+    setBusy(`import:${serverId}`);
+    try {
+      const ids = await mcpImportTools(serverId, picked);
+      setDiscoverFor(""); setDiscovered([]); setSelectedTools([]);
+      onError(`已导入 ${ids.length} 个工具（默认不授权，请到工具面板逐条授权）`);
+    } catch (e) { onError(errMessage(e)); }
+    finally { setBusy(""); }
+  };
 
   const switchTheme = async (t: Theme) => {
     if (t === theme) return;
@@ -127,8 +154,45 @@ export default function ConfigPanel({ onError }: { onError: (s: string) => void 
               {(s.env ?? []).length > 0 && <p className="sub-row">透传 env 名：{s.env.join("、")}</p>}
               {s.note && <p className="sub-row">{s.note}</p>}
               <div className="row actions">
+                <button data-testid="mcp-discover" disabled={!!busy} onClick={() => void discover(s.id)}>
+                  {busy === `discover:${s.id}` ? "发现中…" : "发现/刷新工具"}
+                </button>
                 <button disabled={!!busy} onClick={() => removeSrv(s.id)}>删除</button>
               </div>
+              {discoverFor === s.id && (
+                <div className="stack" data-testid="mcp-discover-panel">
+                  <p className="sub-row">
+                    发现 {discovered.length} 个工具（只读取工具清单，不调用）。导入后 id 为 <code>{s.id}::工具名</code>，
+                    默认低风险、启用但不授权，请到工具面板逐条授权。再次发现并导入同 id 工具即刷新其描述/配置。
+                  </p>
+                  {discovered.length === 0 ? <p className="empty">该 server 未声明任何工具。</p> : (
+                    <ul className="list">
+                      {discovered.map((t) => (
+                        <li key={t.name} data-testid="mcp-discovered-tool">
+                          <label className="stack">
+                            <span className="row">
+                              <input type="checkbox" checked={selectedTools.includes(t.name)}
+                                onChange={(e) => setSelectedTools(e.target.checked
+                                  ? [...selectedTools, t.name]
+                                  : selectedTools.filter((n) => n !== t.name))} />
+                              <strong>{t.name}</strong>
+                              {t.readOnly && <span className="pill">只读</span>}
+                            </span>
+                            {t.description && <p className="sub-row">{t.description}</p>}
+                            {t.schemaHint && <p className="sub-row"><code>{t.schemaHint}</code></p>}
+                          </label>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <div className="row actions">
+                    <button data-testid="mcp-import" disabled={!!busy} onClick={() => void importSelected(s.id)}>
+                      {busy === `import:${s.id}` ? "导入中…" : `导入选中（${selectedTools.length}）`}
+                    </button>
+                    <button disabled={!!busy} onClick={() => { setDiscoverFor(""); setDiscovered([]); setSelectedTools([]); }}>取消</button>
+                  </div>
+                </div>
+              )}
             </li>
           ))}
           {servers.length === 0 && <li className="empty">暂无 MCP server 配置。</li>}

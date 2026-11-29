@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 
 use crate::domain::executor::ToolRunner;
 use crate::domain::keystore::KeyStore;
-use crate::domain::mcp::{HttpTransport, InProcessTransport, McpClient, StdioTransport};
+use crate::domain::mcp::{HttpTransport, InProcessTransport, McpClient, McpTransport, StdioTransport};
 use crate::infra::app_config;
 use crate::models::{AppError, AppResult};
 
@@ -101,16 +101,10 @@ fn resolve_value(v: &Value, args: &Value, ks: &dyn KeyStore) -> AppResult<Value>
     }
 }
 
-/// MCP 工具调用：scope = {kind:"mcp", server:"<id>", tool:"<name>"}。
-/// 1) 按 server id 取配置（mcp_servers.json）→ 2) 建 transport → 3) initialize 握手
-/// → 4) tools/call(server 侧工具名, args) → 5) 返回 content 结果。
-/// args 里的 {{cred:ref}} 占位符先经 keystore 解析（值只进请求、不进日志）。
-fn run_mcp(args: &Value, scope: &Value, ks: &dyn KeyStore) -> AppResult<Value> {
-    let server_id = scope.get("server").and_then(|v| v.as_str())
-        .ok_or_else(|| AppError::InvalidInput("MCP 工具缺 server 配置".into()))?;
-    let tool_name = scope.get("tool").and_then(|v| v.as_str())
-        .ok_or_else(|| AppError::InvalidInput("MCP 工具缺 tool 配置".into()))?;
-    // 内置 server 不需要手工写 mcp_servers.json：按 id 识别，动态构造配置。
+/// 按 server id 解析配置并建一个已 initialize 的 MCP client（object-safe 传输，供调用与发现共用）。
+/// 内置 server 不需要手工写 mcp_servers.json：按 id 识别，动态构造配置。
+/// 缺 env / 连不上只报错名，绝不回显值。
+pub fn connect_mcp(server_id: &str) -> AppResult<McpClient<Box<dyn McpTransport>>> {
     let builtin = matches!(server_id,
         crate::domain::builtin_mcp::FS_SERVER |
         crate::domain::builtin_mcp::SHELL_SERVER | "builtin-browser");
@@ -133,21 +127,13 @@ fn run_mcp(args: &Value, scope: &Value, ks: &dyn KeyStore) -> AppResult<Value> {
             .ok_or_else(|| AppError::McpUnavailable(format!("MCP server 未配置：{}", server_id)))?
     };
 
-    // 解析 args 里的占位符（密钥只从 keystore 取、不回显）。
-    let safe_args = resolve_value(args, args, ks)?;
-
-    let result = if server.transport == "in-process" {
-        // 内置 server（filesystem / shell）：Rust 进程内处理 JSON-RPC，不走子进程。
-        let mut client = McpClient::new(InProcessTransport::new(server_id, app_config::data_dir()?));
-        client.initialize()?;
-        client.call_tool(tool_name, &safe_args)?
+    let mut client: McpClient<Box<dyn McpTransport>> = if server.transport == "in-process" {
+        McpClient::new(Box::new(InProcessTransport::new(server_id, app_config::data_dir()?)))
     } else if server.transport == "http" {
         if server.url.is_empty() {
             return Err(AppError::McpUnavailable("MCP http server 缺 url".into()));
         }
-        let mut client = McpClient::new(HttpTransport::new(&server.url));
-        client.initialize()?;
-        client.call_tool(tool_name, &safe_args)?
+        McpClient::new(Box::new(HttpTransport::new(&server.url)))
     } else {
         // 默认 stdio：command + args 启动子进程；按配置把 env 变量名从进程环境取值透传。
         // 只回显变量名（缺值时），绝不回显值本身。
@@ -158,10 +144,24 @@ fn run_mcp(args: &Value, scope: &Value, ks: &dyn KeyStore) -> AppResult<Value> {
             })?;
             pass_env.push((name.clone(), value));
         }
-        let mut client = McpClient::new(StdioTransport::spawn_with_env(&server.command, &server.args, &pass_env)?);
-        client.initialize()?;
-        client.call_tool(tool_name, &safe_args)?
+        McpClient::new(Box::new(StdioTransport::spawn_with_env(&server.command, &server.args, &pass_env)?))
     };
+    client.initialize()?;
+    Ok(client)
+}
+
+/// MCP 工具调用：scope = {kind:"mcp", server:"<id>", tool:"<name>"}。
+/// args 里的 {{cred:ref}} 占位符先经 keystore 解析（值只进请求、不进日志）。
+fn run_mcp(args: &Value, scope: &Value, ks: &dyn KeyStore) -> AppResult<Value> {
+    let server_id = scope.get("server").and_then(|v| v.as_str())
+        .ok_or_else(|| AppError::InvalidInput("MCP 工具缺 server 配置".into()))?;
+    let tool_name = scope.get("tool").and_then(|v| v.as_str())
+        .ok_or_else(|| AppError::InvalidInput("MCP 工具缺 tool 配置".into()))?;
+
+    // 解析 args 里的占位符（密钥只从 keystore 取、不回显）。
+    let safe_args = resolve_value(args, args, ks)?;
+    let mut client = connect_mcp(server_id)?;
+    let result = client.call_tool(tool_name, &safe_args)?;
 
     // tools/call 结果是 {content:[{type:"text",text:"..."}], isError?:bool}；拍平成可读文本。
     if result.get("isError").and_then(|v| v.as_bool()).unwrap_or(false) {

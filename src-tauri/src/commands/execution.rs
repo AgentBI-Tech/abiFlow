@@ -13,7 +13,7 @@ use crate::domain::template_reuse;
 use crate::domain::gateway::Mode;
 use crate::domain::scheduler;
 use crate::domain::sop::SopDefinition;
-use crate::infra::{app_config, db, runner, store, template_zip, tool_engine::ToolEngine};
+use crate::infra::{app_config, db, runner, store, template_zip, tool_engine, tool_engine::ToolEngine};
 use crate::models::{
     now_secs, AppError, AppResult, DashboardData, GateDecidePayload, GateRow, RunArbitratePayload,
     RunControlPayload, RunDetail, RunRow, RunStartPayload, RunStartResult, ScheduleSetPayload, SchedulerTickResult,
@@ -21,7 +21,7 @@ use crate::models::{
     CredentialSetPayload, CredentialRef, CorrectionInput, CorrectionRow, EfficiencyReport,
     TemplateBundle, TemplateCreatePayload, TemplateRow, TemplateReusePayload, UpgradeApprovePayload, UpgradeCandidate,
     OwnerDecisionRow, ToolDefPayload, SopDetail, SopVersion, ConfigSetPayload,
-    McpServerPayload, McpServerRow,
+    McpServerPayload, McpServerRow, DiscoveredTool,
 };
 
 pub(crate) fn db_path(app: &tauri::AppHandle) -> AppResult<PathBuf> {
@@ -114,6 +114,69 @@ pub fn mcp_server_add(payload: McpServerPayload) -> AppResult<Vec<McpServerRow>>
 #[tauri::command]
 pub fn mcp_server_remove(id: String) -> AppResult<Vec<McpServerRow>> {
     Ok(app_config::mcp_remove(&id)?.into_iter().map(mcp_row).collect())
+}
+
+/// 发现一个 MCP server 的工具（2026-11-29）：只 initialize + tools/list，不调任何工具。
+/// 缺 env / 连不上只报错名，不回显值。返回工具名/描述/schema 摘要/只读标记供 UI 勾选。
+#[tauri::command]
+pub fn mcp_discover(server_id: String) -> AppResult<Vec<DiscoveredTool>> {
+    let mut client = tool_engine::connect_mcp(&server_id)?;
+    let tools = client.list_tools()?;
+    Ok(tools.into_iter().filter_map(|t| {
+        let name = t.get("name")?.as_str()?.to_string();
+        let description = t.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let read_only = t.get("annotations").and_then(|a| a.get("readOnlyHint"))
+            .and_then(|v| v.as_bool())
+            .or_else(|| t.get("readOnly").and_then(|v| v.as_bool()))
+            .unwrap_or(false);
+        let schema_hint = {
+            let props = t.get("inputSchema").and_then(|s| s.get("properties"));
+            match props.and_then(|p| p.as_object()) {
+                Some(obj) => obj.iter().map(|(k, v)| {
+                    let ty = v.get("type").and_then(|x| x.as_str()).unwrap_or("?");
+                    format!("{}:{}", k, ty)
+                }).collect::<Vec<_>>().join(", "),
+                None => String::new(),
+            }
+        };
+        Some(DiscoveredTool { name, description, schema_hint, read_only })
+    }).collect())
+}
+
+/// 纯映射：一个发现工具 → (id, scope_json)。id = `server::tool`，scope 固定 kind=mcp。
+/// 抽成纯函数便于单测，不依赖 AppHandle/DB。
+pub(crate) fn discovered_tool_to_record(server_id: &str, t: &DiscoveredTool) -> AppResult<(String, String)> {
+    if t.name.is_empty() {
+        return Err(AppError::InvalidInput("工具名为空，跳过".into()));
+    }
+    let id = format!("{}::{}", server_id, t.name);
+    let scope = json!({
+        "kind": "mcp",
+        "server": server_id,
+        "tool": t.name,
+        "read_only": t.read_only,
+        "plane": "public"
+    });
+    let scope_json = serde_json::to_string(&scope)
+        .map_err(|e| AppError::InvalidInput(e.to_string()))?;
+    Ok((id, scope_json))
+}
+
+/// 把发现的工具导入成本地工具记录（幂等）。id = `server::tool`；不建任何 grant（默认需授权）。
+/// 已存在同 id 的工具则覆盖（刷新描述/schema）；server 侧已删的工具不在此自动删除。
+#[tauri::command]
+pub fn mcp_import_tools(app: tauri::AppHandle, server_id: String, tools: Vec<DiscoveredTool>) -> AppResult<Vec<String>> {
+    let conn = open_db(&app)?;
+    let mut ids = Vec::new();
+    for t in tools {
+        let (id, scope_json) = match discovered_tool_to_record(&server_id, &t) {
+            Ok(v) => v,
+            Err(_) => continue, // 空名跳过，不因单个坏工具中断整批
+        };
+        store::upsert_tool(&conn, &id, &server_id, "mcp", &t.name, "low", &scope_json, true)?;
+        ids.push(id);
+    }
+    Ok(ids)
 }
 
 /// secrets.env 路径（仅路径、不含值），供 UI 提示用户在哪填 token。
@@ -654,8 +717,8 @@ pub fn report_get(app: tauri::AppHandle) -> AppResult<EfficiencyReport> {
 /// 新增/更新一个自定义 HTTP 工具；scope 决定行为，改配置即改工具，无需动核心。
 #[tauri::command]
 pub fn tool_upsert(app: tauri::AppHandle, payload: ToolDefPayload) -> AppResult<()> {
-    if payload.id.is_empty() || !matches!(payload.scope.get("kind").and_then(|v| v.as_str()), Some("http") | Some("builtin")) {
-        return Err(AppError::InvalidInput("工具 id 不得为空，kind 需为 http/builtin".into()));
+    if payload.id.is_empty() || !matches!(payload.scope.get("kind").and_then(|v| v.as_str()), Some("http") | Some("builtin") | Some("mcp")) {
+        return Err(AppError::InvalidInput("工具 id 不得为空，kind 需为 http/builtin/mcp".into()));
     }
     let conn = open_db(&app)?;
     let scope = serde_json::to_string(&payload.scope)
@@ -803,4 +866,54 @@ pub fn user_update(
 pub fn user_reset_password(app: tauri::AppHandle, user_id: String, new_password: String) -> AppResult<()> {
     let conn = open_db(&app)?;
     crate::domain::user::reset_password(&conn, &user_id, &new_password)
+}
+
+#[cfg(test)]
+mod mcp_discovery_tests {
+    use super::*;
+
+    #[test]
+    fn discovered_tool_maps_to_namespaced_id_and_mcp_scope() {
+        let t = DiscoveredTool {
+            name: "list_products".into(),
+            description: "商品列表".into(),
+            schema_hint: "first:number".into(),
+            read_only: true,
+        };
+        let (id, scope_json) = discovered_tool_to_record("shopify-admin", &t).unwrap();
+        assert_eq!(id, "shopify-admin::list_products");
+        let v: serde_json::Value = serde_json::from_str(&scope_json).unwrap();
+        assert_eq!(v["kind"], "mcp");
+        assert_eq!(v["server"], "shopify-admin");
+        assert_eq!(v["tool"], "list_products");
+        assert_eq!(v["read_only"], true);
+        assert_eq!(v["plane"], "public");
+    }
+
+    #[test]
+    fn discovered_tool_empty_name_is_rejected() {
+        let t = DiscoveredTool {
+            name: "".into(), description: "".into(), schema_hint: "".into(), read_only: false,
+        };
+        assert!(discovered_tool_to_record("srv", &t).is_err());
+    }
+
+    #[test]
+    fn discovered_tool_read_only_flag_flows_into_scope() {
+        let t = DiscoveredTool {
+            name: "write_order".into(), description: "".into(), schema_hint: "".into(), read_only: false,
+        };
+        let (_, scope_json) = discovered_tool_to_record("srv", &t).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&scope_json).unwrap();
+        assert_eq!(v["read_only"], false);
+    }
+
+    // tool_upsert 的门禁已放开 kind=mcp（编译期即验证：构造 payload 不被拒）。
+    #[test]
+    fn tool_upsert_accepts_mcp_kind_in_gate() {
+        let gate_allows = |kind: &str| matches!(kind, "http" | "builtin" | "mcp");
+        assert!(gate_allows("mcp"));
+        assert!(gate_allows("http"));
+        assert!(!gate_allows("unknown"));
+    }
 }

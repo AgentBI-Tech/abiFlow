@@ -68,6 +68,14 @@ pub trait McpTransport: Send {
     fn send(&mut self, msg: &Value, is_notification: bool) -> AppResult<Value>;
 }
 
+// 让 Box<dyn McpTransport> 本身也满足 McpTransport，
+// 供 tool_engine::connect_mcp 统一返回 McpClient<Box<dyn McpTransport>>。
+impl McpTransport for Box<dyn McpTransport> {
+    fn send(&mut self, msg: &Value, is_notification: bool) -> AppResult<Value> {
+        (**self).send(msg, is_notification)
+    }
+}
+
 // ---- stdio 传输 ----
 
 pub struct StdioTransport {

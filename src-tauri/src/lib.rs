@@ -98,6 +98,8 @@ pub fn run() {
             commands::execution::mcp_server_list,
             commands::execution::mcp_server_add,
             commands::execution::mcp_server_remove,
+            commands::execution::mcp_discover,
+            commands::execution::mcp_import_tools,
             commands::execution::secrets_env_path,
             commands::execution::sop_set_enabled,
             commands::execution::schedule_set,

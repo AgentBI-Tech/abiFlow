@@ -388,6 +388,17 @@ export function mcpServerAdd(s: McpServerInfo): Promise<McpServerInfo[]> {
 export function mcpServerRemove(id: string): Promise<McpServerInfo[]> {
   return invoke("mcp_server_remove", { id });
 }
+/// 发现一个 MCP server 的工具（只 initialize + tools/list，不调任何工具）。
+export type DiscoveredTool = {
+  name: string; description: string; schemaHint: string; readOnly: boolean;
+};
+export function mcpDiscover(serverId: string): Promise<DiscoveredTool[]> {
+  return invoke("mcp_discover", { serverId });
+}
+/// 把发现的工具导入成本地工具（幂等，id=server::tool，不建 grant）。
+export function mcpImportTools(serverId: string, tools: DiscoveredTool[]): Promise<string[]> {
+  return invoke("mcp_import_tools", { serverId, tools });
+}
 /// secrets.env 路径（仅路径、不含值）：凭据由用户自己写进这个文件。
 export function secretsEnvPath(): Promise<string> {
   return invoke("secrets_env_path");

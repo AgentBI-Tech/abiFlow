@@ -50,6 +50,20 @@ pub struct McpServerRow {
     pub env: Vec<String>,
 }
 
+/// MCP 工具发现结果（tools/list 一项）。只取展示与安全所需字段，不回传整个 schema 原文。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredTool {
+    /// server 侧工具名（tools/list 的 name）。
+    pub name: String,
+    /// 描述（可能为空）。
+    pub description: String,
+    /// 输入 schema 的摘要字符串（属性名 + 类型），供 UI 预览，不含敏感默认值。
+    pub schema_hint: String,
+    /// 工具自报是否只读（annotations.readOnlyHint / readOnly）；未声明视为 false。
+    pub read_only: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpServerPayload {
