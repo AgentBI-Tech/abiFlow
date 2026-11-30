@@ -111,6 +111,43 @@ pub fn secrets_env_path_display() -> String {
     secrets_env_path().map(|p| p.display().to_string()).unwrap_or_default()
 }
 
+/// 追加/更新 secrets.env 里的键（原子写，600 权限）。只接受「大写下划线」的变量名，
+/// 值不校验、不回显、不进日志。返回实际写入的键名列表（不含值）。
+pub fn upsert_secrets_env(entries: &[(String, String)]) -> AppResult<Vec<String>> {
+    let path = secrets_env_path()?;
+    let mut vars: BTreeMap<String, String> = BTreeMap::new();
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') { continue; }
+            if let Some((k, v)) = line.split_once('=') {
+                vars.insert(k.trim().to_string(), v.trim().to_string());
+            }
+        }
+    }
+    let mut written = Vec::new();
+    for (k, v) in entries {
+        if k.is_empty() || !k.chars().all(|c| c.is_ascii_uppercase() || c == '_' || c.is_ascii_digit()) {
+            return Err(AppError::InvalidInput(format!("非法的环境变量名：{}", k)));
+        }
+        vars.insert(k.clone(), v.clone());
+        written.push(k.clone());
+    }
+    let mut out = String::new();
+    for (k, v) in &vars { out.push_str(&format!("{}={}\n", k, v)); }
+    if let Some(parent) = path.parent() { std::fs::create_dir_all(parent).map_err(|e| AppError::Db(e.to_string()))?; }
+    let tmp = path.with_extension("tmp");
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true)
+            .mode(0o600).open(&tmp).map_err(|e| AppError::Db(e.to_string()))?;
+        f.write_all(out.as_bytes()).map_err(|e| AppError::Db(e.to_string()))?;
+        f.sync_all().map_err(|e| AppError::Db(e.to_string()))?;
+    }
+    std::fs::rename(&tmp, &path).map_err(|e| AppError::Db(e.to_string()))?;
+    Ok(written)
+}
+
 fn read_json<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> AppResult<T> {
     match std::fs::read_to_string(path) {
         Ok(s) => serde_json::from_str(&s).map_err(|e| AppError::Db(format!("配置解析失败：{}", e))),
@@ -191,6 +228,24 @@ mod tests {
         let mut cfg = read_json::<AppConfig>(&config_path().unwrap()).unwrap();
         cfg.values.remove(&k);
         write_json(&config_path().unwrap(), &cfg).unwrap();
+    }
+
+    #[test]
+    fn secrets_env_upsert_and_hot_reload() {
+        let k = format!("TEST_KEY_{}", std::process::id());
+        let written = upsert_secrets_env(&[(k.clone(), "v1".into())]).unwrap();
+        assert_eq!(written, vec![k.clone()]);
+        // 热生效：写后立即 set_var（preset_connect 的做法），可读
+        std::env::set_var(&k, "v1");
+        assert_eq!(std::env::var(&k).unwrap(), "v1");
+        // 更新同名键，不重复行
+        upsert_secrets_env(&[(k.clone(), "v2".into())]).unwrap();
+        let text = std::fs::read_to_string(secrets_env_path().unwrap()).unwrap();
+        assert_eq!(text.lines().filter(|l| l.starts_with(&format!("{}=", k))).count(), 1);
+        assert!(text.contains(&format!("{}=v2", k)));
+        // 非法变量名拒绝
+        assert!(upsert_secrets_env(&[("bad-name".into(), "x".into())]).is_err());
+        std::env::remove_var(&k);
     }
 
     #[test]

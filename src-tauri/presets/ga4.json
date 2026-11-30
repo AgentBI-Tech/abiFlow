@@ -1,0 +1,25 @@
+{
+  "id": "ga4",
+  "name": "GA4 Data API（REST 桥）",
+  "category": "analytics",
+  "homepage": "https://developers.google.com/analytics/devguides/reporting/data/v1",
+  "trust": "official",
+  "kind": "rest-bridge",
+  "version_pinned": "v1beta",
+  "credentials": [
+    { "name": "GA4_ACCESS_TOKEN", "label": "OAuth access token", "type": "secret", "required": true,
+      "help": "Google OAuth 2.0 token（analytics.readonly scope）；用户自填，值只进 keystore" }
+  ],
+  "manifest": {
+    "id": "ga4",
+    "base_url": "https://analyticsdata.googleapis.com/v1beta",
+    "title": "GA4 Data API",
+    "auth": { "kind": "bearer", "cred_ref": "GA4_ACCESS_TOKEN" },
+    "endpoints": [
+      { "id": "runReport", "method": "POST", "path": "properties/{propertyId}:runReport", "body": {}, "read_only": true, "plane": "public" },
+      { "id": "getMetadata", "method": "GET", "path": "properties/{propertyId}/metadata", "read_only": true, "plane": "public" }
+    ]
+  },
+  "default_grant": "none",
+  "notes": "走 REST 桥 M2：贴 token → 生成 kind:http 工具；token 用 {{cred:ref}} 从 keystore 取，不写工具配置。"
+}

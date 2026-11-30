@@ -185,6 +185,41 @@ pub fn secrets_env_path() -> String {
     app_config::secrets_env_path_display()
 }
 
+/// 一个凭据键值对（值只在 IPC 请求体短暂存在）。
+#[derive(serde::Deserialize)]
+pub struct CredentialKV {
+    pub name: String,
+    pub value: String,
+}
+
+/// 内置平台预设目录（不联网、不写库、编译期嵌入）。
+#[tauri::command]
+pub fn preset_list() -> Vec<crate::infra::presets::Preset> {
+    crate::infra::presets::preset_list()
+}
+
+/// 预设连接：写 secrets.env + set_var 立即生效 + 保存 MCP server 配置。
+/// 只返回 server id（不含任何值）。必填凭据为空则报错，不落盘。
+#[tauri::command]
+pub fn preset_connect(server: McpServerPayload, credentials: Vec<CredentialKV>) -> AppResult<String> {
+    for c in &credentials {
+        if c.value.trim().is_empty() {
+            return Err(AppError::InvalidInput(format!("凭据 {} 未填", c.name)));
+        }
+    }
+    let entries: Vec<(String, String)> = credentials.into_iter().map(|c| (c.name, c.value)).collect();
+    app_config::upsert_secrets_env(&entries)?;
+    // 热生效：本进程立即注入；stdio 子进程在 mcp_discover 现建 transport 时继承。
+    for (k, v) in &entries {
+        std::env::set_var(k, v);
+    }
+    let out = app_config::mcp_add(app_config::McpServer {
+        id: server.id.clone(), command: server.command, args: server.args, note: server.note,
+        transport: server.transport, url: server.url, env: server.env,
+    })?;
+    Ok(out.first().map(|s| s.id.clone()).unwrap_or(server.id))
+}
+
 #[tauri::command]
 pub fn sop_set_enabled(app: tauri::AppHandle, id: String, enabled: bool) -> AppResult<()> {
     let conn = open_db(&app)?;

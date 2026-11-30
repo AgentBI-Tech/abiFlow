@@ -1,0 +1,22 @@
+{
+  "id": "woocommerce-community",
+  "name": "WooCommerce（社区只读版）",
+  "category": "ecommerce",
+  "homepage": "https://github.com/sadrmanesh/woocommerce-mcp",
+  "trust": "community",
+  "version_pinned": "0.6.0",
+  "transport": "stdio",
+  "command": "npx",
+  "args": ["-y", "@sadrmanesh/woocommerce-mcp@0.6.0"],
+  "credentials": [
+    { "name": "WOOCOMMERCE_URL", "label": "店铺 URL", "type": "url", "required": true,
+      "help": "https://你的店.com；固定链接不能设为 Plain" },
+    { "name": "WOOCOMMERCE_CONSUMER_KEY", "label": "Consumer Key", "type": "secret", "required": true,
+      "help": "WooCommerce → Settings → Advanced → REST API → Add key，权限先选 Read" },
+    { "name": "WOOCOMMERCE_CONSUMER_SECRET", "label": "Consumer Secret", "type": "secret", "required": true,
+      "help": "同上页面生成，只显示一次" }
+  ],
+  "discovery": "auto",
+  "default_grant": "none",
+  "notes": "社区维护（未做代码审计）：约 47 工具，默认只读；写操作需二次确认。"
+}

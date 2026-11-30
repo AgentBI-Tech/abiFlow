@@ -6,8 +6,9 @@ import { useEffect, useState } from "react";
 import {
   configGet, configSet, mcpServerList, mcpServerAdd, mcpServerRemove, secretsEnvPath,
   builtinToolsInstall, mcpDiscover, mcpImportTools,
+  presetList, presetConnect, m2ImportPreset, m2Import,
   errMessage,
-  type McpServerInfo, type DiscoveredTool,
+  type McpServerInfo, type DiscoveredTool, type PlatformPreset,
 } from "../lib/ipc";
 import { currentTheme, saveTheme, type Theme } from "../lib/theme";
 
@@ -23,6 +24,11 @@ export default function ConfigPanel({ onError }: { onError: (s: string) => void 
   const [discoverFor, setDiscoverFor] = useState("");
   const [discovered, setDiscovered] = useState<DiscoveredTool[]>([]);
   const [selectedTools, setSelectedTools] = useState<string[]>([]);
+  // 平台预设（2026-11-30）：选平台 → 填凭据 → 连接（MCP 热生效 / REST 桥生成工具）
+  const [presets, setPresets] = useState<PlatformPreset[]>([]);
+  const [activePreset, setActivePreset] = useState("");
+  const [presetCreds, setPresetCreds] = useState<Record<string, string>>({});
+  const [customManifest, setCustomManifest] = useState("");
 
   const discover = async (serverId: string) => {
     setBusy(`discover:${serverId}`);
@@ -47,6 +53,40 @@ export default function ConfigPanel({ onError }: { onError: (s: string) => void 
     finally { setBusy(""); }
   };
 
+  const connectPreset = async (p: PlatformPreset) => {
+    const creds = p.credentials.map((c) => ({ name: c.name, value: (presetCreds[c.name] ?? "").trim() }));
+    const missing = creds.filter((c) => !c.value);
+    if (missing.length) { onError(`请填写：${missing.map((c) => c.name).join(", ")}`); return; }
+    setBusy(`preset:${p.id}`);
+    try {
+      if (p.kind === "rest-bridge" && p.manifest) {
+        const ids = await m2ImportPreset(p.manifest as Record<string, unknown>, creds);
+        onError(`已为 ${p.name} 生成 ${ids.length} 个工具（默认不授权，请到工具面板逐条授权；凭据已即时生效）`);
+      } else {
+        const sid = await presetConnect({
+          id: p.id, command: p.command ?? "", args: p.args ?? [], note: p.notes,
+          transport: p.transport ?? "stdio", url: "", env: p.credentials.map((c) => c.name),
+        }, creds);
+        setServers(await mcpServerList());
+        onError(`已连接 ${p.name}（server ${sid}，凭据已即时生效、无需重启）`);
+      }
+      setActivePreset(""); setPresetCreds({});
+    } catch (e) { onError(errMessage(e)); }
+    finally { setBusy(""); }
+  };
+  const importCustom = async () => {
+    let manifest: Record<string, unknown>;
+    try { manifest = JSON.parse(customManifest); }
+    catch { onError("manifest JSON 解析失败"); return; }
+    setBusy("m2-custom");
+    try {
+      const ids = await m2Import(manifest);
+      onError(`已生成 ${ids.length} 个工具（默认不授权）`);
+      setCustomManifest("");
+    } catch (e) { onError(errMessage(e)); }
+    finally { setBusy(""); }
+  };
+
   const switchTheme = async (t: Theme) => {
     if (t === theme) return;
     setTheme(t);
@@ -56,8 +96,8 @@ export default function ConfigPanel({ onError }: { onError: (s: string) => void 
 
   const load = async () => {
     try {
-      const [c, s, sp] = await Promise.all([configGet(), mcpServerList(), secretsEnvPath()]);
-      setCfg(c); setDraft({ ...c }); setServers(s); setSecretsPath(sp);
+      const [c, s, sp, ps] = await Promise.all([configGet(), mcpServerList(), secretsEnvPath(), presetList()]);
+      setCfg(c); setDraft({ ...c }); setServers(s); setSecretsPath(sp); setPresets(ps);
       onError("");
     } catch (e) { onError(errMessage(e)); }
   };
@@ -130,6 +170,52 @@ export default function ConfigPanel({ onError }: { onError: (s: string) => void 
         <div className="row actions">
           <button disabled={!!busy} onClick={saveCfg}>{busy === "save-cfg" ? "保存中…" : "保存配置"}</button>
         </div>
+      </section>
+
+      {/* 平台预设（2026-11-30）：选平台 → 贴凭据 → 连接；凭据即时生效，无需重启 */}
+      <section className="card" data-testid="platform-presets">
+        <h2>平台预设 <span className="count">{presets.length}</span></h2>
+        <p className="sub-row">
+          选平台 → 填凭据 → 连接。凭据写入 secrets.env 并<strong>即时生效（无需重启）</strong>；导入工具默认不授权，请到工具面板逐条开。
+        </p>
+        <div className="row" style={{ flexWrap: "wrap", gap: 8 }}>
+          {presets.map((p) => (
+            <button key={p.id} data-testid="preset-tile" disabled={!!busy}
+              onClick={() => { setActivePreset(p.id); setPresetCreds({}); onError(""); }}>
+              {p.name} <small>[{p.trust === "official" ? "官方" : p.trust === "community" ? "社区·未审计" : "自建"}]</small>
+            </button>
+          ))}
+        </div>
+        {presets.filter((p) => p.id === activePreset).map((p) => (
+          <div key={p.id} className="stack" data-testid="preset-form" style={{ marginTop: 12, border: "1px solid var(--border, #ccc)", padding: 12 }}>
+            <p className="sub-row">{p.notes} {p.homepage && <a href={p.homepage} target="_blank" rel="noreferrer">来源</a>}</p>
+            {p.trust === "community" && <p className="sub-row" style={{ color: "#b8860b" }}>社区模板未做代码审计，请自行确认来源后再连接。</p>}
+            {p.command && <p className="sub-row">启动命令：<code>npx -y {p.args.filter((a) => a !== "-y").join(" ")}</code></p>}
+            {p.credentials.map((c) => (
+              <label key={c.name} className="stack">
+                {c.label}
+                <input data-testid="preset-cred" type={c.type === "secret" ? "password" : "text"}
+                  value={presetCreds[c.name] ?? ""}
+                  placeholder={c.name}
+                  onChange={(e) => setPresetCreds({ ...presetCreds, [c.name]: e.target.value })} />
+                <small>{c.help}</small>
+              </label>
+            ))}
+            <div className="row actions">
+              <button data-testid="preset-connect" disabled={!!busy} onClick={() => void connectPreset(p)}>
+                {busy === `preset:${p.id}` ? "连接中…" : "连接并导入工具"}
+              </button>
+              <button onClick={() => { setActivePreset(""); setPresetCreds({}); }}>取消</button>
+            </div>
+          </div>
+        ))}
+        <details style={{ marginTop: 12 }} data-testid="m2-custom">
+          <summary>自定义平台：直接粘贴端点清单 JSON（高级）</summary>
+          <textarea data-testid="m2-manifest" value={customManifest} rows={6}
+            onChange={(e) => setCustomManifest(e.target.value)}
+            placeholder='{"id":"my-api","base_url":"https://api.example.com/v1","auth":{"kind":"bearer","cred_ref":"MY_TOKEN"},"endpoints":[...]}' />
+          <div className="row actions"><button data-testid="m2-import" disabled={!!busy} onClick={() => void importCustom()}>生成工具</button></div>
+        </details>
       </section>
 
       <section className="card">

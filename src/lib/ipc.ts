@@ -403,6 +403,35 @@ export function mcpImportTools(serverId: string, tools: DiscoveredTool[]): Promi
 export function secretsEnvPath(): Promise<string> {
   return invoke("secrets_env_path");
 }
+
+// ---- 平台预设 + REST 桥（2026-11-30）----
+export type PresetCredential = {
+  name: string; label: string; type: string; required: boolean; help: string;
+};
+export type PlatformPreset = {
+  id: string; name: string; category: string; homepage: string; trust: string;
+  version_pinned: string; transport?: string; command?: string; args: string[];
+  credentials: PresetCredential[]; discovery?: string; default_grant: string; notes: string;
+  kind?: string; manifest?: Record<string, unknown>;
+};
+export function presetList(): Promise<PlatformPreset[]> {
+  return invoke("preset_list");
+}
+/// MCP 预设：写凭据（secrets.env + 热生效）+ 保存 server；返回 server id。
+export function presetConnect(server: {
+  id: string; command: string; args: string[]; note: string;
+  transport: string; url: string; env: string[];
+}, credentials: { name: string; value: string }[]): Promise<string> {
+  return invoke("preset_connect", { server, credentials });
+}
+/// REST 桥：贴 key → 生成 kind:http 工具（值进 keystore）。
+export function m2ImportPreset(manifest: Record<string, unknown>, credentials: { name: string; value: string }[]): Promise<string[]> {
+  return invoke("m2_import_preset", { manifest, credentials });
+}
+/// 自定义平台：直接粘贴完整 manifest。
+export function m2Import(manifest: Record<string, unknown>): Promise<string[]> {
+  return invoke("m2_import", { manifest });
+}
 export function sopParseText(text: string): Promise<Record<string, unknown>> {
   return invoke("sop_parse_text", { text });
 }

@@ -1,0 +1,20 @@
+{
+  "id": "shopify-admin",
+  "name": "Shopify（Admin API 只读）",
+  "category": "ecommerce",
+  "homepage": "https://github.com/Shopify/shopify-app-template-remix",
+  "trust": "community",
+  "version_pinned": "1.2.2",
+  "transport": "stdio",
+  "command": "npx",
+  "args": ["-y", "mcp-shopify-admin@1.2.2"],
+  "credentials": [
+    { "name": "SHOPIFY_STORE_DOMAIN", "label": "店铺域名", "type": "text", "required": true,
+      "help": "如 abi-test-store.myshopify.com（不含 https://）" },
+    { "name": "SHOPIFY_ACCESS_TOKEN", "label": "Admin API access token", "type": "secret", "required": true,
+      "help": "Shopify Dev Dashboard 建 app → client credentials grant 换取 token（shpu… 新模型）；旧式 shpat_ 仅老 app 可用" }
+  ],
+  "discovery": "auto",
+  "default_grant": "none",
+  "notes": "11-25 真机验证过的配置：get_shop/list_products/list_orders 等 16 工具；默认不授权，逐条开。"
+}
