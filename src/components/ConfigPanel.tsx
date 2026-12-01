@@ -11,6 +11,9 @@ import {
   type McpServerInfo, type DiscoveredTool, type PlatformPreset,
 } from "../lib/ipc";
 import { currentTheme, saveTheme, type Theme } from "../lib/theme";
+import { applyLang, currentLang, saveLang, t as tr, type Dict, type Lang } from "../lib/i18n";
+import zhDict from "../i18n/zh.json";
+import enDict from "../i18n/en.json";
 
 export default function ConfigPanel({ onError }: { onError: (s: string) => void }) {
   const [cfg, setCfg] = useState<Record<string, string>>({});
@@ -20,6 +23,9 @@ export default function ConfigPanel({ onError }: { onError: (s: string) => void 
   const [secretsPath, setSecretsPath] = useState("");
   const [busy, setBusy] = useState("");
   const [theme, setTheme] = useState<Theme>(currentTheme());
+  const [lang, setLang] = useState<Lang>(currentLang());
+  const dict: Dict = lang === "en" ? (enDict as Dict) : (zhDict as Dict);
+  const t = (k: string, fallback: string) => tr(dict, k, fallback);
   // MCP 工具发现：每个 server 独立展开；selected 存勾选的工具名集合。
   const [discoverFor, setDiscoverFor] = useState("");
   const [discovered, setDiscovered] = useState<DiscoveredTool[]>([]);
@@ -94,6 +100,14 @@ export default function ConfigPanel({ onError }: { onError: (s: string) => void 
     catch (e) { onError(errMessage(e)); }  // DOM 已切、本地已存；后端写失败只提示
   };
 
+  const switchLang = async (l: Lang) => {
+    if (l === lang) return;
+    setLang(l);
+    applyLang(l);
+    try { await saveLang(l, configSet); onError(""); }
+    catch (e) { onError(errMessage(e)); }  // DOM 已切、本地已存；后端写失败只提示
+  };
+
   const load = async () => {
     try {
       const [c, s, sp, ps] = await Promise.all([configGet(), mcpServerList(), secretsEnvPath(), presetList()]);
@@ -147,8 +161,17 @@ export default function ConfigPanel({ onError }: { onError: (s: string) => void 
   return (
     <div className="stack" data-testid="config-panel">
       <section className="card">
-        <h2>外观主题</h2>
-        <p className="sub-row">默认浅色。切换立即生效并记住选择（重启后保持）。</p>
+        <h2>{t("config.language", "界面语言")}</h2>
+        <p className="sub-row">{t("config.language_note", "切换立即生效并记住选择（重启后保持）。")}</p>
+        <div className="row actions" data-testid="lang-switch">
+          <button data-active={lang === "zh"} onClick={() => switchLang("zh")}>中文</button>
+          <button data-active={lang === "en"} onClick={() => switchLang("en")}>English</button>
+        </div>
+      </section>
+
+      <section className="card">
+        <h2>{t("config.theme", "外观主题")}</h2>
+        <p className="sub-row">{t("config.theme_note", "默认浅色。切换立即生效并记住选择（重启后保持）。")}</p>
         <div className="row actions" data-testid="theme-switch">
           <button data-active={theme === "light"} onClick={() => switchTheme("light")}>☀ 浅色</button>
           <button data-active={theme === "dark"} onClick={() => switchTheme("dark")}>☾ 深色</button>

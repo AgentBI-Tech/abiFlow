@@ -10,6 +10,9 @@ import LlmPanel from "./components/LlmPanel";
 import ConfigPanel from "./components/ConfigPanel";
 import UserPanel from "./components/UserPanel";
 import { applyTheme, currentTheme, themeFromBackend } from "./lib/theme";
+import { applyLang, currentLang, langFromBackend, t as trFn, type Dict } from "./lib/i18n";
+import zhDict from "./i18n/zh.json";
+import enDict from "./i18n/en.json";
 import SopCanvas from "./components/SopCanvas";
 import SopLaneCanvas from "./components/SopLaneCanvas";
 import SopEditor from "./components/SopEditor";
@@ -42,17 +45,17 @@ const STATUS_ZH: Record<string, string> = {
   pending: "待运行", running: "运行中", wait_human: "待人工", rejected: "已打回",
   review: "待仲裁", done: "完成", failed: "失败", cancelled: "已取消",
 };
-// 侧栏导航项：icon 用 lucide，key 与 tab state 一致。
+// 侧栏导航项：icon 用 lucide，key 与 tab state 一致。label 渲染时按当前语言查字典。
 const NAV_ITEMS = [
-  { key: "board", label: "运营看板", icon: LayoutDashboard },
-  { key: "stats", label: "历史分析", icon: ChartNoAxesCombined },
-  { key: "canvas", label: "自定义 SOP", icon: Workflow },
-  { key: "tools", label: "工具与权限", icon: Wrench },
-  { key: "custom", label: "自定义工具", icon: Puzzle },
-  { key: "experience", label: "经验沉淀", icon: BookOpen },
-  { key: "llm", label: "AI / 建 SOP", icon: Sparkles },
-  { key: "config", label: "配置 / MCP", icon: Settings2 },
-  { key: "user", label: "用户与权限", icon: UserRound },
+  { key: "board", label: "运营看板", i18n: "nav.board", icon: LayoutDashboard },
+  { key: "stats", label: "历史分析", i18n: "nav.stats", icon: ChartNoAxesCombined },
+  { key: "canvas", label: "自定义 SOP", i18n: "nav.canvas", icon: Workflow },
+  { key: "tools", label: "工具与权限", i18n: "nav.tools", icon: Wrench },
+  { key: "custom", label: "自定义工具", i18n: "nav.custom", icon: Puzzle },
+  { key: "experience", label: "经验沉淀", i18n: "nav.experience", icon: BookOpen },
+  { key: "llm", label: "AI / 建 SOP", i18n: "nav.llm", icon: Sparkles },
+  { key: "config", label: "配置 / MCP", i18n: "nav.config", icon: Settings2 },
+  { key: "user", label: "用户与权限", i18n: "nav.user", icon: UserRound },
 ] as const;
 
 // 本地日期 yyyy-mm-dd，用于运营看板的日期范围过滤（字符串比较即按时间先后）。
@@ -80,6 +83,11 @@ function sopNodeCount(def: unknown): number {
 }
 
 export default function App() {
+  const [lang, setLang] = useState(currentLang());
+  // 字典随语言切换：未收录的键由 tr() 回退到中文原文（不显示 key）。
+  const dict: Dict = lang === "en" ? (enDict as Dict) : (zhDict as Dict);
+  const tr = (key: string, fallback: string) => trFn(dict, key, fallback);
+  const statusLabel = (k: string) => tr(`status.${k}`, STATUS_ZH[k] ?? k);
   const [data, setData] = useState<DashboardData | null>(null);
   // 详情统一由内容区甘特图承载，不再用抽屉；事件按 runId 刷新当前展示的 run。
   const activeRunIdRef = useRef<string | null>(null);
@@ -184,7 +192,14 @@ export default function App() {
         applyTheme(t);
         localStorage.setItem("abiflow.theme", t);
       }
-    }).catch(() => { /* 非 Tauri 环境无 config，保留首屏主题 */ });
+      // 语言同构校正：后端 lang 权威，缺值则保留首屏 localStorage 选择。
+      const l = langFromBackend(cfg);
+      if (l && l !== currentLang()) {
+        applyLang(l);
+        localStorage.setItem("abiflow.lang", l);
+        setLang(l);
+      }
+    }).catch(() => { /* 非 Tauri 环境无 config，保留首屏主题/语言 */ });
   }, []);
 
   // 后端状态变更事件只当「该刷新了」的提示；真相仍以 dashboardGet / run_get 拉取为准。
@@ -297,10 +312,10 @@ export default function App() {
         <div className="app-brand">
           <span className="app-brand-mark" aria-hidden="true"><img src={abiLogo} alt="" /></span>
           <span className="app-brand-name">abiFlow</span>
-          <span className="app-brand-sub">人机协同电商运营工作台</span>
+          <span className="app-brand-sub">{tr("app.subtitle", "人机协同电商运营工作台")}</span>
         </div>
         <div className="app-topbar-right">
-          <span className="app-topbar-tag">工具即数据</span>
+          <span className="app-topbar-tag">{tr("app.tagline", "工具即数据")}</span>
           <span className="app-topbar-tag">agentbi.tech</span>
         </div>
       </header>
@@ -308,7 +323,7 @@ export default function App() {
       <div className="app-shell">
         {/* 左侧功能区（固定宽度），底部用户占位 */}
         <aside className="app-sidebar">
-          <nav className="app-nav" aria-label="功能区">
+          <nav className="app-nav" aria-label={tr("app.func_area", "功能区")}>
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon;
               return (
@@ -318,19 +333,19 @@ export default function App() {
                   onClick={() => setTab(item.key)}
                 >
                   <Icon size={16} strokeWidth={1.8} />
-                  <span>{item.label}</span>
+                  <span>{tr(item.i18n, item.label)}</span>
                 </button>
               );
             })}
           </nav>
           <div className="app-user">
             <span className="app-user-avatar" aria-hidden="true">👤</span>
-            <span className="app-user-label" data-user-label="1" title={currentUser ? `${currentUser.displayName}（@${currentUser.username}）· ${currentUser.role}` : "未登录"}>
-              {currentUser ? `${currentUser.displayName} · ${currentUser.role}` : "未登录"}
+            <span className="app-user-label" data-user-label="1" title={currentUser ? `${currentUser.displayName}（@${currentUser.username}）· ${currentUser.role}` : tr("app.anonymous", "未登录")}>
+              {currentUser ? `${currentUser.displayName} · ${currentUser.role}` : tr("app.anonymous", "未登录")}
             </span>
             <button className="app-user-login" onClick={() => setTab("user")} title="用户与权限">
               {currentUser ? <UserRound size={13} /> : <LogIn size={13} />}
-              {currentUser ? "管理" : "登录"}
+              {currentUser ? tr("app.manage", "管理") : tr("app.login", "登录")}
             </button>
           </div>
         </aside>
@@ -535,7 +550,7 @@ export default function App() {
                       >
                         <div className="pill-task-name">{data?.sops.find((s) => s.id === r.sopId)?.name ?? r.sopId}</div>
                         <div className="row pill-task-meta">
-                          <span className="pill-task-status">{STATUS_ZH[r.status] ?? r.status}</span>
+                          <span className="pill-task-status">{statusLabel(r.status)}</span>
                           <span>日期 {dayStr(r.startedAt ?? 0)}</span>
                           <span>时间 {clockStr(r.startedAt)}</span>
                         </div>
@@ -575,7 +590,7 @@ export default function App() {
                   <div className="row gantt-detail-head">
                     <h2>运行详情</h2>
                     <span className="ver">{ganttDetail.run.id}</span>
-                    <span className="pill">{STATUS_ZH[ganttDetail.run.status] ?? ganttDetail.run.status}</span>
+                    <span className="pill">{statusLabel(ganttDetail.run.status)}</span>
                     {ganttDetail.gates.some((g) => g.decidedAt === null) && (
                       <span className="pill off" data-testid="gate-pending-badge">
                         待你批准 {ganttDetail.gates.filter((g) => g.decidedAt === null).length} 项
@@ -722,7 +737,7 @@ export default function App() {
               <label>状态
                 <select value={historyStatus} onChange={(e) => setHistoryStatus(e.target.value)}>
                   <option value="">全部</option>
-                  {Object.entries(STATUS_ZH).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                  {Object.keys(STATUS_ZH).map((k) => <option key={k} value={k}>{statusLabel(k)}</option>)}
                 </select>
               </label>
             </div>
@@ -734,7 +749,7 @@ export default function App() {
                 {historyRuns.map((r) => (
                   <li key={r.id} data-testid="history-run">
                     <div className="row">
-                      <strong>{STATUS_ZH[r.status] ?? r.status}</strong>
+                      <strong>{statusLabel(r.status)}</strong>
                       <span className="ver">{r.sopId}</span>
                       <span>{dayStr(r.startedAt ?? 0)}</span>
                     </div>
