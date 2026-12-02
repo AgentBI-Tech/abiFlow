@@ -449,12 +449,46 @@ mod tests {
         assert_eq!(r["anomalies"], 2);
         assert_eq!(r["synthetic"], true);
     }
+
+    /// 真机：本地 `codebuddy --serve --auth password` 已启动时才跑（`--ignored`）。
+    /// token 从 CB_TOKEN_FILE 指向的 600 文件读入 keystore，不打印、不入日志/git。
+    #[test]
+    #[ignore = "requires local codebuddy serve on 127.0.0.1:8899"]
+    fn codebuddy_serve_http_sse_end_to_end() {
+        let path = std::env::var("CB_TOKEN_FILE")
+            .expect("CB_TOKEN_FILE 需指向只读的 token 文件");
+        let token = std::fs::read_to_string(path).unwrap().trim().to_string();
+        assert!(!token.is_empty(), "token 文件不能为空");
+
+        let ks: Arc<dyn KeyStore> = Arc::new(MemoryKeyStore::new());
+        ks.set("cb_token", &token).unwrap(); // 值只进内存 keystore
+        let engine = ToolEngine::new(ks);
+        let scope = json!({
+            "kind": "http-sse",
+            "url": "http://127.0.0.1:8899/api/v1/runs",
+            "headers": {
+                "x-codebuddy-request": "1",
+                "Authorization": "Bearer {{cred:cb_token}}"
+            },
+            "body": {
+                "id": "cb-e2e-1",
+                "type": "message",
+                "payload": { "text": "只回复 OK" }
+            },
+            "timeout_s": 120
+        });
+        let out = engine.run("custom:codebuddy", &json!({"task_id": "cb-e2e-1", "prompt": "只回复 OK"}), &scope)
+            .expect("真机 http-sse 调用应成功");
+        assert!(!out["run_id"].as_str().unwrap_or("").is_empty(), "应有 runId");
+        assert!(!out["markdown"].as_str().unwrap_or("").is_empty(), "应有 completed 的 markdown 结果");
+    }
 }
 
 #[cfg(test)]
 mod http_integration_tests {
     use super::*;
     use crate::domain::executor;
+    use crate::domain::keystore::MemoryKeyStore;
     use crate::domain::llm::MockProvider;
     use crate::infra::db;
     use crate::infra::store;
@@ -526,6 +560,41 @@ mod http_integration_tests {
         let out: serde_json::Value = serde_json::from_str(steps[1].output_json.as_deref().unwrap()).unwrap();
         assert_eq!(out["status"], 200);
         assert_eq!(out["body"]["count"], 3);
+    }
+
+    /// GA4 假数据链路：内置预设 → build_tools 生成 kind:http 工具 →
+    /// 假 token 进 keystore → 本地 fake server 冒充 GA4 runReport → 引擎解析响应。
+    /// 只在测试内把 scope.url 指到 localhost，不改 M2 的公网 URL 安全规则。
+    #[test]
+    fn ga4_preset_http_tool_runs_with_fake_token() {
+        let preset = crate::infra::presets::preset_list()
+            .into_iter().find(|p| p.id == "ga4").expect("GA4 预设存在");
+        let manifest: crate::commands::rest_bridge::Manifest =
+            serde_json::from_value(preset.manifest.expect("GA4 有 manifest")).unwrap();
+        let tools = crate::commands::rest_bridge::build_tools(&manifest).unwrap();
+        let tool = tools.iter().find(|t| t["id"] == "ga4::runReport")
+            .expect("GA4 runReport 工具已生成");
+
+        let scope = tool["scope"].clone();
+        assert_eq!(scope["kind"], "http");
+        assert_eq!(scope["method"], "POST");
+        assert!(scope["url"].as_str().unwrap().starts_with("https://analyticsdata.googleapis.com/"));
+        assert!(scope["headers"]["Authorization"].as_str().unwrap()
+            .contains("{{cred:GA4_ACCESS_TOKEN}}"));
+
+        let ks: Arc<dyn KeyStore> = Arc::new(MemoryKeyStore::new());
+        ks.set("GA4_ACCESS_TOKEN", "fake-ga4-token").unwrap(); // 假值，不回显
+
+        let (base, _stop) = fake_server(
+            "{\"dimensionHeaders\":[],\"rows\":[{\"dimensionValues\":[],\"metricValues\":[{\"value\":\"7\"}]}],\"rowCount\":1}",
+        );
+        let mut local = scope;
+        local["url"] = json!(format!("{}/v1beta/properties/123:runReport", base));
+        let engine = ToolEngine::new(ks);
+        let out = engine.run("ga4::runReport", &json!({"propertyId": "123"}), &local).unwrap();
+        assert_eq!(out["status"], 200);
+        assert_eq!(out["body"]["rowCount"], 1);
+        assert_eq!(out["body"]["rows"][0]["metricValues"][0]["value"], "7");
     }
 
     /// http-sse 的两阶段 fake server：POST /api/v1/runs 返 runId；
