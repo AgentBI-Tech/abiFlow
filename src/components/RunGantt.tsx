@@ -1,3 +1,4 @@
+import { formatTime, L } from "../lib/i18n";
 import { useState } from "react";
 
 import type { RunDetail, StepRow } from "../lib/ipc";
@@ -13,6 +14,7 @@ const KIND: Record<string, string> = {
 const KIND_LABEL: Record<string, string> = {
   agent: "Agent", tool: "工具", human: "人工", acceptance: "验收", other: "其它",
 };
+const kindLabel = (k: string) => L(KIND_LABEL[k] ?? k);
 
 function dur(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return "—";
@@ -20,7 +22,7 @@ function dur(sec: number): string {
 }
 function clock(ts: number | null): string {
   if (!ts) return "—";
-  return new Date(ts * 1000).toLocaleTimeString("zh-CN", { hour12: false });
+  return formatTime(ts);
 }
 function prettyJson(raw: string | null): string {
   if (!raw) return "—";
@@ -128,25 +130,25 @@ export default function RunGantt({ detail }: { detail: RunDetail }) {
   return (
     <section className="card gantt" data-testid="run-gantt">
       <div className="row">
-        <h3>执行流程时间线</h3>
-        <span className="ver">共 {steps.length} 步 · {clock(base)} – {clock(end)}</span>
+        <h3>{L("执行流程时间线")}</h3>
+        <span className="ver">{L("共")} {steps.length} {L("步 ·")} {clock(base)} – {clock(end)}</span>
       </div>
       <div className="gantt-toolbar">
         <div className="gantt-view-switch">
-          <button className={view === "seq" ? "tab on" : "tab"} onClick={() => setView("seq")} data-view="seq">顺序</button>
-          <button className={view === "time" ? "tab on" : "tab"} onClick={() => setView("time")} data-view="time">时间</button>
+          <button className={view === "seq" ? "tab on" : "tab"} onClick={() => setView("seq")} data-view="seq">{L("顺序")}</button>
+          <button className={view === "time" ? "tab on" : "tab"} onClick={() => setView("time")} data-view="time">{L("时间")}</button>
         </div>
         <span className="sub-row">
           {view === "seq"
-            ? "按步骤顺序等分、色带首尾衔接；耗时见色带标签，点击看输入 / 输出。"
-            : "横轴为真实时间、色带长度＝耗时；并排表示并行。秒级完成时色带会很短。"}
+            ? L("按步骤顺序等分、色带首尾衔接；耗时见色带标签，点击看输入 / 输出。")
+            : L("横轴为真实时间、色带长度＝耗时；并排表示并行。秒级完成时色带会很短。")}
         </span>
       </div>
 
       <div className="gantt-scroll">
         <div className="gantt-inner">
           <div className="gantt-head">
-            <div>步骤 / 执行主体</div>
+            <div>{L("步骤 / 执行主体")}</div>
             <div className={`gantt-ticks ${view === "time" ? "abs" : ""}`}>
               {view === "seq"
                 ? steps.map((s) => <span key={s.id}>{s.seq}</span>)
@@ -157,7 +159,7 @@ export default function RunGantt({ detail }: { detail: RunDetail }) {
                   ))}
             </div>
           </div>
-          {steps.length === 0 && <p className="empty">本次 run 尚无步骤。</p>}
+          {steps.length === 0 && <p className="empty">{L("本次 run 尚无步骤。")}</p>}
           {steps.map((s) => {
             const kind = KIND[s.nodeType] ?? "other";
             const p = pos(s);
@@ -168,16 +170,16 @@ export default function RunGantt({ detail }: { detail: RunDetail }) {
               <div key={s.id} className="gantt-row" data-step-id={s.id}>
                 <div className="gantt-label">
                   <span className="gantt-seq">{s.seq}</span>
-                  <span className={`gantt-badge ${kind}`}>{KIND_LABEL[kind]}</span>
+                  <span className={`gantt-badge ${kind}`}>{kindLabel(kind)}</span>
                   <span className="gantt-name">{s.nodeId ?? s.nodeType}</span>
-                  <span className="gantt-dur">{pending ? "待执行" : dur(d)}</span>
+                  <span className="gantt-dur">{pending ? L("待执行") : dur(d)}</span>
                 </div>
                 <div className="gantt-track">
                   <button type="button"
                     className={`gantt-bar ${kind} ${live ? "live" : ""} ${pending ? "pending" : ""} ${selected === s.id ? "sel" : ""}`}
                     style={{ left: `${p.left}%`, width: `${p.width}%` }}
                     data-bar-id={s.id}
-                    title={`${clock(s.startedAt)} · ${pending ? "待执行" : dur(d)} · ${s.status}`}
+                    title={`${clock(s.startedAt)} · ${pending ? L("待执行") : dur(d)} · ${s.status}`}
                     onClick={() => setSelected(s.id)} />
                 </div>
               </div>
@@ -187,28 +189,28 @@ export default function RunGantt({ detail }: { detail: RunDetail }) {
       </div>
 
       <div className="gantt-summary">
-        <span>最长：{longest && (longest.finishedAt ?? nowSec) - (longest.startedAt ?? nowSec) > 0
+        <span>{L("最长：")}{longest && (longest.finishedAt ?? nowSec) - (longest.startedAt ?? nowSec) > 0
           ? `${longest.nodeId ?? longest.nodeType} · ${dur((longest.finishedAt ?? nowSec) - (longest.startedAt ?? nowSec))}`
-          : longest ? "均 <1s（秒级时间戳）" : "—"}</span>
-        <span>并行区间：{parallel} 处</span>
-        <span>人工等待占比：{total > 0 ? `${((humanWait / total) * 100).toFixed(0)}%` : "—"}</span>
+          : longest ? L("均 <1s（秒级时间戳）") : "—"}</span>
+        <span>{L("并行区间：")}{parallel} {L("处")}</span>
+        <span>{L("人工等待占比：")}{total > 0 ? `${((humanWait / total) * 100).toFixed(0)}%` : "—"}</span>
       </div>
-      <p className="sub-row">摘要只陈述观测，不据此自动改流程或催方向。</p>
+      <p className="sub-row">{L("摘要只陈述观测，不据此自动改流程或催方向。")}</p>
 
       {selStep && (
         <div className="gantt-detail" data-selected-step={selStep.id}>
           <div className="row">
-            <strong>步骤 {selStep.seq} · {selStep.nodeId ?? selStep.nodeType}</strong>
-            <button className="close" onClick={() => setSelected(null)}>关闭</button>
+            <strong>{L("步骤")} {selStep.seq} · {selStep.nodeId ?? selStep.nodeType}</strong>
+            <button className="close" onClick={() => setSelected(null)}>{L("关闭")}</button>
           </div>
           <dl className="detail-dl">
-            <div><dt>状态</dt><dd>{selStep.status}</dd></div>
-            <div><dt>主体</dt><dd>{selStep.owner}</dd></div>
-            <div><dt>工具</dt><dd>{selStep.toolRef ?? "—"}</dd></div>
-            <div><dt>起止</dt><dd>{clock(selStep.startedAt)} – {clock(selStep.finishedAt)}</dd></div>
+            <div><dt>{L("状态")}</dt><dd>{selStep.status}</dd></div>
+            <div><dt>{L("主体")}</dt><dd>{selStep.owner}</dd></div>
+            <div><dt>{L("工具")}</dt><dd>{selStep.toolRef ?? "—"}</dd></div>
+            <div><dt>{L("起止")}</dt><dd>{clock(selStep.startedAt)} – {clock(selStep.finishedAt)}</dd></div>
           </dl>
-          <h4>输入</h4><pre>{truncate(prettyJson(selStep.inputJson))}</pre>
-          <h4>输出</h4><pre>{truncate(prettyJson(selStep.outputJson))}</pre>
+          <h4>{L("输入")}</h4><pre>{truncate(prettyJson(selStep.inputJson))}</pre>
+          <h4>{L("输出")}</h4><pre>{truncate(prettyJson(selStep.outputJson))}</pre>
         </div>
       )}
     </section>

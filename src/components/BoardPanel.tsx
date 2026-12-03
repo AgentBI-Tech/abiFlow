@@ -1,3 +1,4 @@
+import { formatTime, L } from "../lib/i18n";
 import type { RunRow } from "../lib/ipc";
 
 // 首页看板 + 状态机（参考 ShopPilot 原型前三项之一，2026-11-26）。
@@ -36,7 +37,7 @@ const LINKS = [
 
 function fmt(ts: number | null): string {
   if (!ts) return "—";
-  return new Date(ts * 1000).toLocaleString("zh-CN", { hour12: false });
+  return formatTime(ts, true);
 }
 
 export default function BoardPanel({
@@ -48,21 +49,26 @@ export default function BoardPanel({
   onOpen: (r: RunRow) => void;
   activeStatus?: string | null;
 }) {
+  // 常量保留中文源文案，渲染期按当前语言翻译，保证切换后即时生效。
+  const statusText = (s: string) => L(STATUS_ZH[s] ?? s);
+  const cols = COLS.map((c) => ({ ...c, label: L(c.label) }));
+  const states = STATES.map((s) => ({ ...s, cn: L(s.cn) }));
+  const links = LINKS.map((l) => ({ ...l, tag: l.tag ? L(l.tag) : l.tag }));
   return (
     <section className="card board-panel" data-testid="board-panel">
       <div className="row">
-        <h2>任务看板 + 状态机</h2>
-        <span className="ver">卡在哪个状态、卡在谁那里</span>
+        <h2>{L("任务看板 + 状态机")}</h2>
+        <span className="ver">{L("卡在哪个状态、卡在谁那里")}</span>
       </div>
       <div className="state-machine-wrap">
-        <svg viewBox="0 0 840 230" width="100%" height="auto" role="img" aria-label="SOP 任务状态机">
+        <svg viewBox="0 0 840 230" width="100%" height="auto" role="img" aria-label={L("SOP 任务状态机")}>
           <defs>
             <marker id="sm-arrow" viewBox="0 0 10 10" refX="9" refY="5"
               markerWidth="7" markerHeight="7" orient="auto-start-reverse">
               <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--text-dim)" />
             </marker>
           </defs>
-          {LINKS.map((l, i) => (
+          {links.map((l, i) => (
             <g key={i}>
               <path d={l.d} fill="none" stroke="var(--text-dim)" strokeWidth={1.8}
                 markerEnd="url(#sm-arrow)" />
@@ -72,7 +78,7 @@ export default function BoardPanel({
               )}
             </g>
           ))}
-          {STATES.map((s) => {
+          {states.map((s) => {
             const active = activeStatus === s.key;
             return (
               <g key={s.key} data-state={s.key} data-active={active ? "1" : "0"}>
@@ -91,7 +97,7 @@ export default function BoardPanel({
       </div>
 
       <div className="board-cols">
-        {COLS.map((col) => {
+        {cols.map((col) => {
           const list = runs.filter((r) => (col.statuses as readonly string[]).includes(r.status));
           return (
             <div key={col.key} className="board-col" data-col={col.key}>
@@ -106,13 +112,13 @@ export default function BoardPanel({
                     data-run-id={r.id} onClick={() => onOpen(r)}>
                     <span className="board-task-top">
                       <span className={`pill ${r.status === "running" ? "on" : ""}`}>
-                        {STATUS_ZH[r.status] ?? r.status}
+                        {statusText(r.status)}
                       </span>
                       <span className="ver">{r.mode}</span>
                     </span>
                     <strong className="board-task-name">{r.sopId}</strong>
                     <span className="board-task-meta">
-                      {r.currentNode ? `节点 ${r.currentNode} · ` : ""}
+                      {r.currentNode ? L("节点") + " " + r.currentNode + " · " : ""}
                       {fmt(r.startedAt)}
                     </span>
                   </button>
@@ -122,7 +128,7 @@ export default function BoardPanel({
           );
         })}
       </div>
-      <p className="sub-row">状态机只读；暂停 / 仲裁等操作在运行详情里进行。</p>
+      <p className="sub-row">{L("状态机只读；暂停 / 仲裁等操作在运行详情里进行。")}</p>
     </section>
   );
 }

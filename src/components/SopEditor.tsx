@@ -1,3 +1,4 @@
+import { formatTime, L } from "../lib/i18n";
 // 完整 SOP 编辑器（ReactFlow）：把 AST（definition）渲染成可编辑画布，
 // 支持增删节点、连线、按类型改 config、编辑条件分支，保存回 AST 走 sop_upsert（含后端校验）。
 // AST 节点可选带 position（2026-11-28：保存节点排列）。有则用之，无则 BFS 蛇形自动算
@@ -32,6 +33,7 @@ const TYPE_LABEL: Record<string, string> = {
   start: "开始", agent_step: "Agent 步骤", mcp_tool: "工具调用",
   human_gate: "人工门", condition: "条件分支", acceptance: "验收门", end: "结束",
 };
+const typeLabel = (t: string) => L(TYPE_LABEL[t] ?? t);
 const TYPE_COLOR: Record<string, string> = {
   start: "#0284c7", agent_step: "#7c3aed", mcp_tool: "#2563eb",
   human_gate: "#d97706", condition: "#0d9488", acceptance: "#059669", end: "#475569",
@@ -46,10 +48,10 @@ const COLS = 3;
 function nodeDetail(n: AstNode): string {
   const c = n.config ?? {};
   switch (n.type) {
-    case "mcp_tool": return typeof c.tool === "string" ? c.tool : "未指定工具";
-    case "agent_step": return typeof c.goal === "string" ? c.goal : "未设目标";
-    case "human_gate": return typeof c.reason === "string" ? c.reason : "请人工确认";
-    case "condition": return typeof c.expr === "string" ? c.expr : "未设条件";
+    case "mcp_tool": return typeof c.tool === "string" ? c.tool : L("未指定工具");
+    case "agent_step": return typeof c.goal === "string" ? c.goal : L("未设目标");
+    case "human_gate": return typeof c.reason === "string" ? c.reason : L("请人工确认");
+    case "condition": return typeof c.expr === "string" ? c.expr : L("未设条件");
     case "acceptance": return `${Array.isArray(c.criteria) ? c.criteria.length : 0} 条判定`;
     default: return "";
   }
@@ -92,7 +94,7 @@ function astToFlow(def: AstDef): { nodes: Node[]; edges: Edge[] } {
     // 已保存的排列优先；老 SOP 没有 position 时才回退到 BFS 算出的坐标。
     position: n.position ?? pos.get(n.id) ?? { x: PAD, y: PAD },
     data: {
-      label: TYPE_LABEL[n.type] ?? n.type,
+      label: typeLabel(n.type),
       detail: clip(nodeDetail(n), 18),
       color: TYPE_COLOR[n.type] ?? "#475569",
       nodeType: n.type,
@@ -228,7 +230,7 @@ export default function SopEditor({ sop, onSaved }: { sop: SopRow; onSaved?: () 
       {
         id, type: "sop",
         position: { x: PAD + (ns.length % COLS) * (NODE_W + GAP_X), y: PAD + Math.floor(ns.length / COLS) * (NODE_H + GAP_Y) },
-        data: { label: TYPE_LABEL[type] ?? type, detail: "（未配置）", color: TYPE_COLOR[type] ?? "#475569", nodeType: type, cfg },
+        data: { label: typeLabel(type), detail: L("（未配置）"), color: TYPE_COLOR[type] ?? "#475569", nodeType: type, cfg },
         style: { width: NODE_W, minHeight: NODE_H },
       },
     ]);
@@ -292,18 +294,18 @@ export default function SopEditor({ sop, onSaved }: { sop: SopRow; onSaved?: () 
   return (
     <div className="stack" data-testid="sop-editor">
       <div className="row actions" data-testid="editor-mode">
-        <span className="edit-mode-badge">编辑中</span>
-        {dirty && <span className="dirty-badge" data-testid="dirty-badge">有未保存改动</span>}
+        <span className="edit-mode-badge">{L("编辑中")}</span>
+        {dirty && <span className="dirty-badge" data-testid="dirty-badge">{L("有未保存改动")}</span>}
       </div>
       <div className="row actions">
-        <label className="row">名称 <input value={name} onChange={(e) => { setName(e.target.value); setDirty(true); }} /></label>
-        <button onClick={removeSelected} disabled={(!selNode && !selEdge) || saving}>删除选中</button>
-        <button onClick={save} disabled={saving} className={dirty ? "save-dirty" : ""}>{saving ? "保存中…" : "保存 SOP"}</button>
+        <label className="row">{L("名称")} <input value={name} onChange={(e) => { setName(e.target.value); setDirty(true); }} /></label>
+        <button onClick={removeSelected} disabled={(!selNode && !selEdge) || saving}>{L("删除选中")}</button>
+        <button onClick={save} disabled={saving} className={dirty ? "save-dirty" : ""}>{saving ? L("保存中…") : L("保存 SOP")}</button>
       </div>
       <div className="row actions" data-testid="add-node-bar">
-        <span className="sub-row">添加节点：</span>
+        <span className="sub-row">{L("添加节点：")}</span>
         {TYPES.filter((t) => t !== "start" && t !== "end").map((t) => (
-          <button key={t} onClick={() => addNode(t)}>+{TYPE_LABEL[t]}</button>
+          <button key={t} onClick={() => addNode(t)}>+{typeLabel(t)}</button>
         ))}
       </div>
       {err && <p className="err" data-testid="editor-error">{err}</p>}
@@ -330,7 +332,7 @@ export default function SopEditor({ sop, onSaved }: { sop: SopRow; onSaved?: () 
         <div className="sop-editor-props" data-testid="prop-panel">
           {selNodeObj ? (
             <>
-              <h3>{TYPE_LABEL[String((selNodeObj.data as Record<string, unknown>).nodeType)] ?? "节点"} · {selNodeObj.id}</h3>
+              <h3>{typeLabel(String((selNodeObj.data as Record<string, unknown>).nodeType)) ?? L("节点")} · {selNodeObj.id}</h3>
               <NodeConfigEditor
                 node={selNodeObj}
                 onPatch={(p) => { patchCfg(p); setTimeout(() => refreshDetail({ ...selNodeObj, data: { ...(selNodeObj.data as object), cfg: { ...((selNodeObj.data as Record<string, unknown>).cfg as object ?? {}), ...p } } }), 0); }}
@@ -338,9 +340,9 @@ export default function SopEditor({ sop, onSaved }: { sop: SopRow; onSaved?: () 
             </>
           ) : selEdgeObj ? (
             <>
-              <h3>连线 · {selEdgeObj.source} → {selEdgeObj.target}</h3>
+              <h3>{L("连线 ·")} {selEdgeObj.source} → {selEdgeObj.target}</h3>
               <label className="stack">
-                条件（when，condition 分支用；留空=默认分支）
+                {L("条件（when，condition 分支用；留空=默认分支）")}
                 <input
                   value={String((selEdgeObj.data as Record<string, unknown> | undefined)?.when ?? "")}
                   onChange={(e) => {
@@ -352,26 +354,26 @@ export default function SopEditor({ sop, onSaved }: { sop: SopRow; onSaved?: () 
               </label>
             </>
           ) : (
-            <p className="empty">点选节点或连线以编辑。拖节点端点可连线，选中后点「删除选中」移除。</p>
+            <p className="empty">{L("点选节点或连线以编辑。拖节点端点可连线，选中后点「删除选中」移除。")}</p>
           )}
         </div>
       </div>
       <details>
-        <summary>预览 definition（AST JSON）</summary>
+        <summary>{L("预览 definition（AST JSON）")}</summary>
         <pre data-testid="ast-preview">{JSON.stringify(flowToAst(nodes, edges, initial.version ?? 1), null, 2)}</pre>
       </details>
       <details data-testid="sop-versions">
-        <summary>版本历史（{versions.length} 次运行快照）</summary>
+        <summary>{L("版本历史（")}{versions.length} {L("次运行快照）")}</summary>
         {versions.length === 0 ? (
-          <p className="empty">尚无运行快照（此 SOP 还没有 run 记录）。</p>
+          <p className="empty">{L("尚无运行快照（此 SOP 还没有 run 记录）。")}</p>
         ) : (
           <table className="info">
-            <thead><tr><th>版本</th><th>最近运行</th><th>节点数</th></tr></thead>
+            <thead><tr><th>{L("版本")}</th><th>{L("最近运行")}</th><th>{L("节点数")}</th></tr></thead>
             <tbody>
               {versions.map((v) => (
                 <tr key={v.version}>
                   <td>v{v.version}</td>
-                  <td>{v.ranAt ? new Date(v.ranAt * 1000).toLocaleString("zh-CN", { hour12: false }) : "—"}</td>
+                  <td>{v.ranAt ? formatTime(v.ranAt, true) : "—"}</td>
                   <td>{Array.isArray(v.definition?.nodes) ? (v.definition.nodes as unknown[]).length : "—"}</td>
                 </tr>
               ))}
@@ -395,28 +397,28 @@ function NodeConfigEditor({ node, onPatch }: { node: Node; onPatch: (p: Record<s
   );
   switch (type) {
     case "mcp_tool":
-      return <div className="stack">{str("tool", "工具 id（须已在工具与权限中注册）", "demo:check_anomalies")}
-        <label className="stack">参数 JSON（args）
+      return <div className="stack">{str("tool", L("工具 id（须已在工具与权限中注册）"), "demo:check_anomalies")}
+        <label className="stack">{L("参数 JSON（args）")}
           <textarea rows={4} value={typeof cfg.args === "string" ? cfg.args : JSON.stringify(cfg.args ?? {}, null, 2)}
             onChange={(e) => onPatch({ args: e.target.value })} /></label></div>;
     case "agent_step":
-      return <div className="stack">{str("goal", "任务目标")}
+      return <div className="stack">{str("goal", L("任务目标"))}
         <label className="stack">owner
           <select value={String(cfg.owner ?? "agent")} onChange={(e) => onPatch({ owner: e.target.value })}>
             <option value="agent">agent</option><option value="human">human</option>
           </select></label></div>;
     case "human_gate":
-      return <div className="stack">{str("reason", "原因标识")}{str("prompt", "给人工看的提示")}</div>;
+      return <div className="stack">{str("reason", L("原因标识"))}{str("prompt", L("给人工看的提示"))}</div>;
     case "condition":
-      return <div className="stack">{str("expr", "条件表达式（如 steps.n1.status == 200）", "true")}
-        <p className="sub-row">condition 需至少一条带 when 的出边（在线连线上填 when）。</p></div>;
+      return <div className="stack">{str("expr", L("条件表达式（如 steps.n1.status == 200）"), "true")}
+        <p className="sub-row">{L("condition 需至少一条带 when 的出边（在线连线上填 when）。")}</p></div>;
     case "acceptance":
       return <div className="stack">
-        <label className="stack">判定标准（每行一条）
+        <label className="stack">{L("判定标准（每行一条）")}
           <textarea rows={5} value={Array.isArray(cfg.criteria) ? cfg.criteria.join("\n") : String(cfg.criteria ?? "")}
             onChange={(e) => onPatch({ criteria: e.target.value.split("\n").map((s) => s.trim()).filter(Boolean) })} /></label>
       </div>;
     default:
-      return <p className="sub-row">该类型无需额外配置。</p>;
+      return <p className="sub-row">{L("该类型无需额外配置。")}</p>;
   }
 }

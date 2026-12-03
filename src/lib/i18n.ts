@@ -45,3 +45,23 @@ export function langFromBackend(cfg: Record<string, string>): Lang | null {
 export function t(dict: Dict, key: string, fallback: string): string {
   return dict[key] ?? fallback;
 }
+
+import zhDict from "../i18n/zh.json";
+import enDict from "../i18n/en.json";
+
+/** 组件内快捷翻译：以中文原文作字典键，缺键时回退中文原文。
+ *  在渲染期读取 currentLang()，语言切换后子组件重渲染即生效。 */
+export function L(zh: string): string {
+  const dict: Dict = currentLang() === "en" ? (enDict as Dict) : (zhDict as Dict);
+  return dict[zh] ?? zh;
+}
+
+/** 随语言切换的时间格式化（保持 24 小时制）。 */
+export function formatTime(ts: number | null, withDate = false): string {
+  if (!ts) return "—";
+  const locale = currentLang() === "en" ? "en-US" : "zh-CN";
+  const d = new Date(ts * 1000);
+  return withDate
+    ? d.toLocaleString(locale, { hour12: false })
+    : d.toLocaleTimeString(locale, { hour12: false });
+}

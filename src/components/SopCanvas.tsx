@@ -1,3 +1,4 @@
+import { L } from "../lib/i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { SopRow } from "../lib/ipc";
@@ -14,6 +15,7 @@ const TYPE_LABEL: Record<string, string> = {
   start: "开始", agent_step: "Agent 步骤", mcp_tool: "工具调用",
   human_gate: "人工门", condition: "条件分支", acceptance: "验收门", end: "结束",
 };
+const typeLabel = (t: string) => L(TYPE_LABEL[t] ?? t);
 const TYPE_COLOR: Record<string, string> = {
   start: "#0284c7", agent_step: "#7c3aed", mcp_tool: "#2563eb",
   human_gate: "#d97706", condition: "#0d9488", acceptance: "#059669", end: "#475569",
@@ -29,10 +31,10 @@ const COLS = 3;
 function nodeDetail(n: AstNode): string {
   const c = n.config ?? {};
   switch (n.type) {
-    case "mcp_tool": return typeof c.tool === "string" ? c.tool : "未指定工具";
-    case "agent_step": return typeof c.goal === "string" ? c.goal : "未设定目标";
-    case "human_gate": return typeof c.reason === "string" ? c.reason : "请人工确认";
-    case "condition": return typeof c.expr === "string" ? c.expr : "未设条件";
+    case "mcp_tool": return typeof c.tool === "string" ? c.tool : L("未指定工具");
+    case "agent_step": return typeof c.goal === "string" ? c.goal : L("未设定目标");
+    case "human_gate": return typeof c.reason === "string" ? c.reason : L("请人工确认");
+    case "condition": return typeof c.expr === "string" ? c.expr : L("未设条件");
     case "acceptance": {
       const k = Array.isArray(c.criteria) ? c.criteria.length : 0;
       return `${k} 条判定标准`;
@@ -93,7 +95,7 @@ export default function SopCanvas({ sop }: { sop: SopRow }) {
       return {
         ...n, ...p,
         color: TYPE_COLOR[n.type] ?? "#475569",
-        label: TYPE_LABEL[n.type] ?? n.type,
+        label: typeLabel(n.type),
         detail: clip(nodeDetail(n), 22),
       };
     });
@@ -128,22 +130,22 @@ export default function SopCanvas({ sop }: { sop: SopRow }) {
   return (
     <section className="card" data-testid="sop-canvas">
       <div className="row">
-        <h2>SOP 画布 · {sop.name}</h2>
+        <h2>{L("SOP 画布 ·")} {sop.name}</h2>
         <span className="ver">v{sop.version} · {sop.id}</span>
       </div>
-      <p className="sub-row">只读流程图：从「开始」按箭头走向，色条为节点类型，细字为 when 条件。默认全览，按住可拖动。</p>
+      <p className="sub-row">{L("只读流程图：从「开始」按箭头走向，色条为节点类型，细字为 when 条件。默认全览，按住可拖动。")}</p>
       {!graph || graph.nodes.length === 0 ? (
-        <p className="empty">SOP 定义无法解析为画布（definition 非法或为空）。</p>
+        <p className="empty">{L("SOP 定义无法解析为画布（definition 非法或为空）。")}</p>
       ) : (
         <>
           <div className="sop-canvas-tools">
-            <button onClick={fit}>全览</button>
-            <label>缩放
+            <button onClick={fit}>{L("全览")}</button>
+            <label>{L("缩放")}
               <input type="range" min="0.4" max="1.6" step="0.05" value={zoom}
                 onChange={(e) => setZoom(Number(e.target.value))} />
             </label>
             <span className="ver">{Math.round(zoom * 100)}%</span>
-            <span className="ver">节点 {graph.nodes.length} · 连线 {graph.edges.length} · 按住拖动</span>
+            <span className="ver">{L("节点")} {graph.nodes.length} {L("· 连线")} {graph.edges.length} {L("· 按住拖动")}</span>
           </div>
           <div className="sop-canvas-viewport" ref={viewportRef}
             onMouseDown={onMouseDown} onMouseMove={onMouseMove} onMouseUp={onMouseUp} onMouseLeave={onMouseUp}>

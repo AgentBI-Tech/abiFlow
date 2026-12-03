@@ -10,7 +10,7 @@ import LlmPanel from "./components/LlmPanel";
 import ConfigPanel from "./components/ConfigPanel";
 import UserPanel from "./components/UserPanel";
 import { applyTheme, currentTheme, themeFromBackend } from "./lib/theme";
-import { applyLang, currentLang, langFromBackend, t as trFn, type Dict } from "./lib/i18n";
+import { applyLang, currentLang, formatTime, langFromBackend, t as trFn, type Dict } from "./lib/i18n";
 import zhDict from "./i18n/zh.json";
 import enDict from "./i18n/en.json";
 import SopCanvas from "./components/SopCanvas";
@@ -67,7 +67,7 @@ function dayStr(sec: number): string {
 }
 function clockStr(sec: number | null): string {
   if (!sec) return "—";
-  return new Date(sec * 1000).toLocaleTimeString("zh-CN", { hour12: false });
+  return formatTime(sec);
 }
 function runInRange(r: RunRow, from: string, to: string): boolean {
   if (r.startedAt == null) return false; // 未开始的 run 没有「开始日期」，不参与按日过滤
