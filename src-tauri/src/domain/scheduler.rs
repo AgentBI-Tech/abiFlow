@@ -107,7 +107,7 @@ pub fn tick(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::event_bus::InMemoryEventSource;
+    use crate::domain::event_bus::{DbEventSource, InMemoryEventSource};
     use crate::domain::executor::DemoTools;
     use crate::domain::llm::MockProvider;
     use crate::infra::db;
@@ -231,5 +231,58 @@ mod tests {
         let r = tick(&c, &src, &DemoTools, &llm).unwrap();
         assert!(r.started.is_empty(), "无订阅者不应触发 run");
         assert!(r.errors.is_empty());
+    }
+
+    #[test]
+    fn db_event_source_triggers_run_and_is_replay_safe() {
+        use crate::infra::store;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("abi.db");
+        let c = db::open(&path).unwrap();
+        executor::demo_install(&c).unwrap();
+        let llm = MockProvider;
+        let src = DbEventSource::new(path);
+        let sop_id = "sop-event-db-source";
+        store::upsert_sop(&c, &SopUpsertPayload {
+            id: Some(sop_id.into()),
+            name: "新订单处理（持久事件源）".into(),
+            trigger_json: r#"{"type":"event","event":"new_order"}"#.into(),
+            risk: "low".into(),
+            owner_policy: "agent".into(),
+            definition: serde_json::json!({
+                "version": 1,
+                "nodes": [
+                    {"id":"n0","type":"start","config":{}},
+                    {"id":"n1","type":"mcp_tool","config":{"tool":"demo:check_anomalies","args":{"anomalies":3},"timeout_s":60}},
+                    {"id":"n2","type":"human_gate","config":{"reason":"anomaly_review","prompt":"转人工？"}},
+                    {"id":"n3","type":"acceptance","config":{"criteria":["steps.n1.anomalies == 3"]}},
+                    {"id":"n4","type":"end","config":{}}
+                ],
+                "edges": [
+                    {"from":"n0","to":"n1"},{"from":"n1","to":"n2"},
+                    {"from":"n2","to":"n3"},{"from":"n3","to":"n4"}
+                ]
+            }),
+            expect_version: None,
+        }).unwrap();
+        store::set_sop_enabled(&c, sop_id, true).unwrap();
+
+        src.emit("new_order", serde_json::json!({"id":"o1"}));
+        let r = tick(&c, &src, &DemoTools, &llm).unwrap();
+        assert_eq!(r.started.len(), 1, "持久事件应触发一条 run");
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        let trigger: String = c
+            .query_row(
+                "SELECT trigger_by FROM runs WHERE id=?1",
+                rusqlite::params![&r.started[0]],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(trigger, "event", "run 应由事件触发");
+
+        // 同一 id 重放：不重复入表、不重复起 run。
+        src.emit("new_order", serde_json::json!({"id":"o1"}));
+        let r2 = tick(&c, &src, &DemoTools, &llm).unwrap();
+        assert!(r2.started.is_empty(), "重放同一事件不应再起 run");
     }
 }

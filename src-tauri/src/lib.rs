@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use tauri::Manager;
 
-use crate::domain::event_bus::{EventSource, InMemoryEventSource};
+use crate::domain::event_bus::{DbEventSource, EventSource};
 use crate::domain::keystore::{KeyStore, MemoryKeyStore};
 use crate::domain::llm::{self, LlmProvider};
 use crate::domain::scheduler;
@@ -23,7 +23,7 @@ struct SchedulerStop(Arc<AtomicBool>);
 pub struct AppKeyStore(pub Arc<dyn KeyStore>);
 /// LLM Provider（默认 Mock；本机未装 Ollama，装好后改配置即可切换，核心不动）。
 pub struct AppLlm(pub Arc<dyn LlmProvider>);
-/// 事件源（可插拔；当前进程内假事件源，供事件订阅触发用）。
+/// 事件源（可插拔；当前持久化 DB 真事件源，进程内假源仅用于单测）。
 pub struct AppEventSource(pub Arc<dyn EventSource>);
 
 /// LLM 配置：优先读 config.json（config_get/set 写入），环境变量覆盖；重启生效（AppLlm 在 setup 构建一次）。
@@ -62,7 +62,9 @@ pub fn run() {
             app.manage(AppKeyStore(ks.clone()));
             let llm: Arc<dyn LlmProvider> = build_llm();
             app.manage(AppLlm(llm.clone()));
-            let events: Arc<dyn EventSource> = Arc::new(InMemoryEventSource::new());
+            // 真事件源：持久化到 event_inbox 表，重启不丢；IPC emit_event 也写同一张表。
+            let db_path = handle.path().app_data_dir()?.join("abiflow").join("abi.db");
+            let events: Arc<dyn EventSource> = Arc::new(DbEventSource::new(db_path.clone()));
             app.manage(AppEventSource(events.clone()));
             let engine = ToolEngine::new(ks);
             std::thread::spawn(move || loop {
@@ -70,11 +72,8 @@ pub fn run() {
                 if stop.load(Ordering::Relaxed) {
                     break;
                 }
-                if let Ok(dir) = handle.path().app_data_dir() {
-                    let path = dir.join("abiflow").join("abi.db");
-                    if let Ok(conn) = db::open(&path) {
-                        let _ = scheduler::tick(&conn, events.as_ref(), &engine, llm.as_ref());
-                    }
+                if let Ok(conn) = db::open(&db_path) {
+                    let _ = scheduler::tick(&conn, events.as_ref(), &engine, llm.as_ref());
                 }
             });
             Ok(())
@@ -168,7 +167,7 @@ mod tests {
     #[test]
     fn smoke_schema_ready() {
         let conn = infra::db::open_in_memory().expect("建表应成功");
-        assert_eq!(infra::db::user_table_count(&conn).expect("统计"), 15); // v7 加 users 表（14→15）
+        assert_eq!(infra::db::user_table_count(&conn).expect("统计"), 16); // v7 users（14→15）+ v8 event_inbox（15→16）
         // v0.5：放权演示 SOP 可安装，n1 为 human-owned（可放权对象）。
         let id = domain::examples::install_delegation_demo(&conn).expect("安装演示 SOP");
         assert_eq!(id, "sop-delegation-demo");

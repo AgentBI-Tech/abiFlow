@@ -7,7 +7,8 @@ const MIGRATION_V3: &str = include_str!("../../migrations/003_experience.sql");
 const MIGRATION_V4: &str = include_str!("../../migrations/004_owner_delegation.sql");
 const MIGRATION_V6: &str = include_str!("../../migrations/006_reject_count.sql");
 const MIGRATION_V7: &str = include_str!("../../migrations/007_users.sql");
-const SCHEMA_VERSION: i64 = 7;
+const MIGRATION_V8: &str = include_str!("../../migrations/008_event_inbox.sql");
+const SCHEMA_VERSION: i64 = 8;
 
 /// v2 要新增的列（table, column, ALTER 语句）。逐列按存在性执行，保证幂等。
 const V2_COLUMNS: &[(&str, &str, &str)] = &[
@@ -105,6 +106,14 @@ fn migrate(conn: &Connection) -> AppResult<()> {
         [],
     )
     .map_err(|e| AppError::Db(e.to_string()))?;
+    // v8: event_inbox 真事件源收件箱（全 IF NOT EXISTS，可直接重放）。
+    conn.execute_batch(MIGRATION_V8)
+        .map_err(|e| AppError::Db(format!("迁移 v8 失败：{}", e)))?;
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_meta(version, applied_at) VALUES (8, CAST(strftime('%s','now') AS INTEGER))",
+        [],
+    )
+    .map_err(|e| AppError::Db(e.to_string()))?;
     let v: i64 = conn
         .query_row("SELECT MAX(version) FROM schema_meta", [], |r| r.get(0))
         .map_err(|e| AppError::Db(e.to_string()))?;
@@ -147,8 +156,8 @@ mod tests {
     fn migration_creates_all_tables() {
         let conn = open_in_memory().expect("内存库迁移应成功");
         let n = user_table_count(&conn).expect("统计应成功");
-        // 15 张业务表（含 schema_meta + v7 users）
-        assert_eq!(n, 15, "应建 15 张表，实得 {}", n);
+        // 16 张业务表（含 schema_meta + v7 users + v8 event_inbox）
+        assert_eq!(n, 16, "应建 16 张表，实得 {}", n);
     }
 
     #[test]
@@ -164,8 +173,9 @@ mod tests {
         conn.execute_batch(MIGRATION_V3).expect("重放迁移 v3 应成功");
         conn.execute_batch(MIGRATION_V4).expect("重放迁移 v4 应成功");
         conn.execute_batch(MIGRATION_V7).expect("重放迁移 v7 应成功");
+        conn.execute_batch(MIGRATION_V8).expect("重放迁移 v8 应成功");
         let n = user_table_count(&conn).expect("统计应成功");
-        assert_eq!(n, 15);
+        assert_eq!(n, 16);
     }
 
     #[test]
@@ -193,7 +203,7 @@ mod tests {
         assert!(!nested.parent().unwrap().exists(), "父目录起初不应存在");
         let conn = open(&nested).expect("open 应创建父目录并建表");
         assert!(nested.exists(), "db 文件应生成");
-        assert_eq!(user_table_count(&conn).expect("统计"), 15);
+        assert_eq!(user_table_count(&conn).expect("统计"), 16);
     }
 
     /// v5：schedules.cron_expr 列存在（NULL = interval 模式）。
@@ -204,7 +214,7 @@ mod tests {
         let v: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_meta", [], |r| r.get(0))
             .expect("查版本");
-        assert_eq!(v, 7, "schema 版本应为 7");
+        assert_eq!(v, 8, "schema 版本应为 8");
     }
 
     /// v6：runs.reject_count 列存在（验收打回计数）。
@@ -215,7 +225,7 @@ mod tests {
         let v: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_meta", [], |r| r.get(0))
             .expect("查版本");
-        assert_eq!(v, 7, "schema 版本应为 7");
+        assert_eq!(v, 8, "schema 版本应为 8");
     }
 
     /// owner_decisions 表存在且字段齐全（v0.5 实际放权审计）。
@@ -242,5 +252,22 @@ mod tests {
             .pragma_query_value(None, "foreign_keys", |r| r.get(0))
             .expect("pragma");
         assert_eq!(fk, 1, "外键约束应开启");
+    }
+
+    /// v8：event_inbox 持久化事件表字段齐全，供真事件源使用。
+    #[test]
+    fn event_inbox_table_ready() {
+        let conn = open_in_memory().expect("迁移");
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(event_inbox)")
+            .expect("pragma");
+        let cols: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .expect("query")
+            .map(|c| c.expect("col"))
+            .collect();
+        for need in ["id", "event_type", "payload_json", "occurred_at", "consumed_at"] {
+            assert!(cols.iter().any(|c| c == need), "缺列 {}", need);
+        }
     }
 }
