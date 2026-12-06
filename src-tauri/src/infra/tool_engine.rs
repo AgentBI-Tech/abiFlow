@@ -135,12 +135,12 @@ pub fn connect_mcp(server_id: &str) -> AppResult<McpClient<Box<dyn McpTransport>
         }
         McpClient::new(Box::new(HttpTransport::new(&server.url)))
     } else {
-        // 默认 stdio：command + args 启动子进程；按配置把 env 变量名从进程环境取值透传。
-        // 只回显变量名（缺值时），绝不回显值本身。
+        // 默认 stdio：command + args 启动子进程；按配置把 env 变量名从 secrets.env 按名读取透传。
+        // 只回显变量名（缺值时），绝不回显值本身；不依赖进程环境，写入后即刻生效。
         let mut pass_env: Vec<(String, String)> = Vec::new();
         for name in &server.env {
-            let value = std::env::var(name).map_err(|_| {
-                AppError::McpUnavailable(format!("MCP server 缺环境变量：{}（请在 secrets.env 或 shell 中设置）", name))
+            let value = app_config::secret_value(name).ok_or_else(|| {
+                AppError::McpUnavailable(format!("MCP server 缺环境变量：{}（请在 secrets.env 中设置）", name))
             })?;
             pass_env.push((name.clone(), value));
         }

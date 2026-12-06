@@ -26,17 +26,19 @@ pub struct AppLlm(pub Arc<dyn LlmProvider>);
 /// 事件源（可插拔；当前持久化 DB 真事件源，进程内假源仅用于单测）。
 pub struct AppEventSource(pub Arc<dyn EventSource>);
 
-/// LLM 配置：优先读 config.json（config_get/set 写入），环境变量覆盖；重启生效（AppLlm 在 setup 构建一次）。
+/// LLM 配置：优先读 llm.env（按变量名），再回退 config.json；重启生效（AppLlm 在 setup 构建一次）。
+/// 凭据不进进程环境，值不回显。
 fn build_llm() -> Arc<dyn LlmProvider> {
     let cfg = |k: &str| app_config::config_value(k);
-    let provider = std::env::var("ABI_LLM_PROVIDER").ok()
+    let env = |k: &str| app_config::llm_env_value(k);
+    let provider = env("ABI_LLM_PROVIDER")
         .or_else(|| cfg("llm.provider")).unwrap_or_default();
-    let host = std::env::var("ABI_LLM_HOST").ok()
+    let host = env("ABI_LLM_HOST")
         .or_else(|| cfg("llm.host")).unwrap_or_else(|| "http://127.0.0.1:11434".into());
-    let model = std::env::var("ABI_LLM_MODEL").ok()
+    let model = env("ABI_LLM_MODEL")
         .or_else(|| cfg("llm.model")).unwrap_or_else(|| "qwen2.5:3b".into());
-    // API key 只从 env/llm.env 读，不进 config.json（config_set 已拒绝密钥类键名）。
-    let api_key = std::env::var("ABI_LLM_API_KEY").ok().unwrap_or_default();
+    // API key 只从 llm.env 按名读，不进 config.json / 进程环境（config_set 已拒绝密钥类键名）。
+    let api_key = env("ABI_LLM_API_KEY").unwrap_or_default();
     llm::from_config(&provider, &host, &model, &api_key)
 }
 
@@ -51,11 +53,8 @@ pub fn run() {
             if let Ok(dir) = handle.path().app_data_dir() {
                 app_config::set_data_dir(dir.join("abiflow"));
             }
-            // LLM env 文件：在 build_llm 之前加载（键只从进程环境读，值不进 config.json/代码）。
-            app_config::load_llm_env();
-            // secrets.env：MCP stdio server 的凭据（如 Shopify token）由用户自填，启动时注入进程环境。
-            // 值不进 config.json / mcp_servers.json / 代码 / 日志；shell export 的真值优先。
-            app_config::load_secrets_env();
+            // LLM / secrets 凭据按变量名从 env 文件读，不注入进程环境：
+            // build_llm 与 MCP stdio spawn 各自按需读取，文件写入后即刻生效。
             let stop = Arc::new(AtomicBool::new(false));
             app.manage(SchedulerStop(stop.clone()));
             let ks: Arc<dyn KeyStore> = Arc::new(MemoryKeyStore::new());

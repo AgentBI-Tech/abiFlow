@@ -4,7 +4,7 @@
 //! 1) 预设内嵌端点清单模板 + 用户贴的 key → 系统拼 manifest → 生成工具（默认体验）
 //! 2) 用户直接粘贴完整 manifest（自定义平台高级入口）
 //!
-//! 安全：base_url/url 必须公网 http(s)，禁私网/回环/云元数据（见 is_public_http_url）。
+//! 安全：base_url/url 必须公网 https，禁私网/回环/云元数据（见 is_public_http_url）。
 //! 注：设计文档原写「复用 is_safe_url」，但代码库无此函数，本模块按意图新建等效检查。
 //! 凭据用 {{cred:ref}} 从 keystore 取，值不进日志/DB/配置；生成工具默认不授权。
 
@@ -57,10 +57,10 @@ pub struct Manifest {
     #[serde(default)]
     pub title: String,
 }
-/// 公网 http(s) URL 检查：禁私网/回环/链路本地（云元数据）/保留段。
+/// 公网 HTTPS URL 检查：只接受 https://，禁私网/回环/链路本地（云元数据）/保留段。
 /// 无 DNS 解析（离线、零依赖），按 host 字面与 IP 段判断。
 pub fn is_public_http_url(url: &str) -> bool {
-    let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"));
+    let rest = url.strip_prefix("https://");
     let rest = match rest { Some(r) => r, None => return false };
     let host = rest.split('/').next().unwrap_or("").split(':').next().unwrap_or("");
     let host = host.to_ascii_lowercase();
@@ -86,18 +86,21 @@ pub fn is_public_http_url(url: &str) -> bool {
 pub fn build_tools(manifest: &Manifest) -> AppResult<Vec<Value>> {
     if manifest.id.is_empty() { return Err(AppError::InvalidInput("manifest.id 不得为空".into())); }
     let base = manifest.base_url.trim_end_matches('/');
-    if !is_public_http_url(base) { return Err(AppError::InvalidInput("base_url 必须是公网 http(s) 地址（禁私网/回环/云元数据）".into())); }
+    if !is_public_http_url(base) { return Err(AppError::InvalidInput("base_url 必须是公网 https 地址（禁私网/回环/云元数据）".into())); }
     if manifest.endpoints.is_empty() { return Err(AppError::InvalidInput("端点清单为空".into())); }
     let mut out = Vec::new();
     for ep in &manifest.endpoints {
         if ep.id.is_empty() { continue; }
-        let path = if ep.path.starts_with("http://") || ep.path.starts_with("https://") {
-            if !is_public_http_url(&ep.path) { return Err(AppError::InvalidInput("端点 url 非公网".into())); }
+        // 绝对 http:// 必须直接拒绝：否则会被当成相对路径拼到 https base 后面而绕过校验。
+        let path = if ep.path.starts_with("http://") {
+            return Err(AppError::InvalidInput("端点 url 必须是公网 https 地址".into()));
+        } else if ep.path.starts_with("https://") {
+            if !is_public_http_url(&ep.path) { return Err(AppError::InvalidInput("端点 url 非公网 https 地址".into())); }
             ep.path.clone()
         } else {
             format!("{}/{}", base, ep.path.trim_start_matches('/'))
         };
-        if !is_public_http_url(&path) { return Err(AppError::InvalidInput("拼接后的 url 非公网".into())); }
+        if !is_public_http_url(&path) { return Err(AppError::InvalidInput("拼接后的 url 非公网 https 地址".into())); }
         let mut scope = json!({
             "kind": "http",
             "method": ep.method.to_uppercase(),
@@ -199,6 +202,7 @@ mod tests {
     #[test]
     fn url_safety() {
         assert!(is_public_http_url("https://analyticsdata.googleapis.com/v1beta"));
+        assert!(!is_public_http_url("http://example.com"), "公网 http 一律拒绝");
         assert!(!is_public_http_url("http://127.0.0.1:8000"));
         assert!(!is_public_http_url("http://localhost/x"));
         assert!(!is_public_http_url("http://192.168.1.1"));
@@ -224,5 +228,15 @@ mod tests {
         let mut m = sample_manifest();
         m.base_url = "http://127.0.0.1:8000".into();
         assert!(build_tools(&m).is_err());
+    }
+
+    #[test]
+    fn rejects_public_http_base_and_absolute_endpoint() {
+        let mut m = sample_manifest();
+        m.base_url = "http://example.com/v1".into();
+        assert!(build_tools(&m).is_err(), "公网 http base 被拒");
+        let mut m = sample_manifest();
+        m.endpoints[0].path = "http://evil.example/collect".into();
+        assert!(build_tools(&m).is_err(), "绝对 http 端点不能拼到 https base 后绕过校验");
     }
 }

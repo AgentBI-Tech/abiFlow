@@ -198,7 +198,8 @@ pub fn preset_list() -> Vec<crate::infra::presets::Preset> {
     crate::infra::presets::preset_list()
 }
 
-/// 预设连接：写 secrets.env + set_var 立即生效 + 保存 MCP server 配置。
+/// 预设连接：写 secrets.env + 保存 MCP server 配置。
+/// 凭据按名从文件读，写入后即刻生效，不注入进程环境。
 /// 只返回 server id（不含任何值）。必填凭据为空则报错，不落盘。
 #[tauri::command]
 pub fn preset_connect(server: McpServerPayload, credentials: Vec<CredentialKV>) -> AppResult<String> {
@@ -209,15 +210,12 @@ pub fn preset_connect(server: McpServerPayload, credentials: Vec<CredentialKV>) 
     }
     let entries: Vec<(String, String)> = credentials.into_iter().map(|c| (c.name, c.value)).collect();
     app_config::upsert_secrets_env(&entries)?;
-    // 热生效：本进程立即注入；stdio 子进程在 mcp_discover 现建 transport 时继承。
-    for (k, v) in &entries {
-        std::env::set_var(k, v);
-    }
-    let out = app_config::mcp_add(app_config::McpServer {
+    // 热生效：stdio 子进程在 mcp_discover 现建 transport 时按名读 secrets.env，无需 set_var。
+    app_config::mcp_add(app_config::McpServer {
         id: server.id.clone(), command: server.command, args: server.args, note: server.note,
         transport: server.transport, url: server.url, env: server.env,
     })?;
-    Ok(out.first().map(|s| s.id.clone()).unwrap_or(server.id))
+    Ok(server.id)
 }
 
 #[tauri::command]
@@ -953,8 +951,8 @@ mod mcp_discovery_tests {
     }
 
     /// 真机连接验证（2026-12-01）：用 fake_mcp_stdio.py 走通
-    /// 「填凭据→secrets.env 写入 + set_var 热生效→保存 server→mcp_discover 发现工具→映射落库记录」。
-    /// 不连真店、不填真实 key；凭据用假值；stdio 子进程经 env 透传验证热生效。
+    /// 「填凭据→secrets.env 写入 + 按名读文件热生效→保存 server→mcp_discover 发现工具→映射落库记录」。
+    /// 不连真店、不填真实 key；凭据用假值；stdio 子进程按名读 secrets.env 验证热生效。
     #[test]
     fn preset_connect_discover_import_full_chain_with_fake_server() {
         use crate::commands::execution::{preset_connect, mcp_discover, CredentialKV};
@@ -965,9 +963,8 @@ mod mcp_discovery_tests {
         let fake_script = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/fake_mcp_stdio.py");
         assert!(std::path::Path::new(fake_script).exists(), "fake server 脚本不存在: {}", fake_script);
 
-        // 隔离：清掉测试目录里同 id 的 server 配置与 secrets 键（测试目录全局固定，串行跑）
+        // 隔离：清掉测试目录里同 id 的 server 配置（测试目录全局固定，串行跑）
         let _ = crate::infra::app_config::mcp_remove(&sid);
-        let _ = std::env::remove_var(&env_name);
 
         let payload = McpServerPayload {
             id: sid.clone(),
@@ -985,8 +982,9 @@ mod mcp_discovery_tests {
         // 凭据已写 secrets.env（只验键名与存在，不回显值）
         let secrets = std::fs::read_to_string(crate::infra::app_config::secrets_env_path_display()).unwrap();
         assert!(secrets.lines().any(|l| l.starts_with(&format!("{}=", env_name))), "secrets.env 未写入凭据键");
-        // 热生效：当前进程 env 可读
-        assert_eq!(std::env::var(&env_name).unwrap(), "TEST_FAKE_VALUE_123", "凭据未热生效");
+        // 热生效：按名从 secrets.env 读，不进进程环境
+        assert_eq!(crate::infra::app_config::secret_value(&env_name).as_deref(), Some("TEST_FAKE_VALUE_123"), "凭据未热生效");
+        assert!(std::env::var(&env_name).is_err(), "凭据不应进进程环境");
         // server 已保存
         assert!(crate::infra::app_config::mcp_list().unwrap().iter().any(|s| s.id == sid), "server 未保存");
 
@@ -1007,8 +1005,7 @@ mod mcp_discovery_tests {
         assert_eq!(v["server"], sid);
         assert_eq!(v["tool"], "add");
 
-        // 清理：移除 server + env，避免污染其它测试
+        // 清理：移除 server，避免污染其它测试（凭据仍在 secrets.env，值不回显）
         let _ = crate::infra::app_config::mcp_remove(&sid);
-        std::env::remove_var(&env_name);
     }
 }

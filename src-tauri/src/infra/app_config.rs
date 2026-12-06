@@ -77,28 +77,47 @@ fn mcp_path() -> AppResult<PathBuf> { Ok(dir()?.join("mcp_servers.json")) }
 fn llm_env_path() -> AppResult<PathBuf> { Ok(dir()?.join("llm.env")) }
 fn secrets_env_path() -> AppResult<PathBuf> { Ok(dir()?.join("secrets.env")) }
 
-/// 把一个 env 文件里的键注入进程环境（键只从进程环境读，绝不回显值）。
-/// 文件不存在不算错（首次启动时没有它）；已存在的真实 env 变量不被覆盖。
+/// 只读解析 env 文件：跳过空行与 `#`，按首个 `=` 切分并 trim 值。
+/// 不注入进程环境、不回显值；文件不存在返回空表（首次启动时正常）。
+fn read_env_file(path: &Path) -> BTreeMap<String, String> {
+    let mut vars = BTreeMap::new();
+    if let Ok(text) = std::fs::read_to_string(path) {
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') { continue; }
+            if let Some((k, v)) = line.split_once('=') {
+                vars.insert(k.trim().to_string(), v.trim().to_string());
+            }
+        }
+    }
+    vars
+}
+
+/// 按变量名从 llm.env 读值（文件优先，不进进程环境、不回显值）。
+pub fn llm_env_value(key: &str) -> Option<String> {
+    llm_env_path().ok().and_then(|p| read_env_file(&p).get(key).cloned())
+}
+
+/// 按变量名从 secrets.env 读值。每次调用都读文件，因此写入后即刻生效，
+/// 不需要 set_var；值不进进程环境、不回显、不进日志。
+pub fn secret_value(key: &str) -> Option<String> {
+    secrets_env_path().ok().and_then(|p| read_env_file(&p).get(key).cloned())
+}
+
+/// 以下两个注入函数仅兼容临时脚本（如 examples/shopify_live.rs）；
+/// 应用主流程不再调用，生产路径走上面的按名读取。
 fn load_env_file(path: &std::path::Path) {
-    if path.exists() {
-        // from_path 不覆盖已设置的变量 → shell 里 export 的真值优先于文件。
-        let _ = dotenvy::from_path(path);
-    }
+    if path.exists() { let _ = dotenvy::from_path(path); }
 }
 
-/// 把 <data_dir>/llm.env 里的键注入进程环境（给 build_llm 读）。
+/// 仅兼容脚本：把 <data_dir>/llm.env 注入进程环境。
 pub fn load_llm_env() {
-    if let Ok(path) = llm_env_path() {
-        load_env_file(&path);
-    }
+    if let Ok(path) = llm_env_path() { load_env_file(&path); }
 }
 
-/// 把 <data_dir>/secrets.env 里的键注入进程环境（给 MCP stdio server 透传用）。
-/// 用户自己写这个文件（如 SHOPIFY_ACCESS_TOKEN=shpat_...），值不进 config.json/代码/日志/git。
+/// 仅兼容脚本：把 <data_dir>/secrets.env 注入进程环境。
 pub fn load_secrets_env() {
-    if let Ok(path) = secrets_env_path() {
-        load_env_file(&path);
-    }
+    if let Ok(path) = secrets_env_path() { load_env_file(&path); }
 }
 
 /// env 文件路径（给 UI/日志展示用，仅路径不含值）。
@@ -235,17 +254,19 @@ mod tests {
         let k = format!("TEST_KEY_{}", std::process::id());
         let written = upsert_secrets_env(&[(k.clone(), "v1".into())]).unwrap();
         assert_eq!(written, vec![k.clone()]);
-        // 热生效：写后立即 set_var（preset_connect 的做法），可读
-        std::env::set_var(&k, "v1");
-        assert_eq!(std::env::var(&k).unwrap(), "v1");
+        // 热生效：按名读文件，写入后立即返回新值，不经进程环境
+        assert_eq!(secret_value(&k).as_deref(), Some("v1"));
+        assert!(std::env::var(&k).is_err(), "凭据不应进进程环境");
         // 更新同名键，不重复行
         upsert_secrets_env(&[(k.clone(), "v2".into())]).unwrap();
+        assert_eq!(secret_value(&k).as_deref(), Some("v2"));
         let text = std::fs::read_to_string(secrets_env_path().unwrap()).unwrap();
         assert_eq!(text.lines().filter(|l| l.starts_with(&format!("{}=", k))).count(), 1);
         assert!(text.contains(&format!("{}=v2", k)));
         // 非法变量名拒绝
         assert!(upsert_secrets_env(&[("bad-name".into(), "x".into())]).is_err());
-        std::env::remove_var(&k);
+        // 缺键报错不含值（这里只验证返回 None，错误文案由调用方拼）
+        assert!(secret_value(&format!("MISSING_{}", k)).is_none());
     }
 
     #[test]
