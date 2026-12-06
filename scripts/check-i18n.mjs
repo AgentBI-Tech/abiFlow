@@ -18,9 +18,14 @@ const ek = Object.keys(en).sort();
 check(JSON.stringify(zk) === JSON.stringify(ek), "zh/en 键集合一致", `${zk.length}/${ek.length}`);
 if (fail === 0) check(zk.length >= 270, "字典键数 >= 270", String(zk.length));
 
-// 本轮范围：src/components 下的 11 个组件。App.tsx 属 12-01 已完成的核心界面层，不在本轮范围。
+// 范围：src/components 下所有组件 + App.tsx（2026-12-06 纳入，防核心界面层出现硬编码中文）。
 const files = fs.readdirSync(path.join(ROOT, "src/components")).filter((f) => f.endsWith(".tsx"));
-const uniq = files.map((f) => path.join(ROOT, "src/components", f));
+const uniq = [
+  ...files.map((f) => path.join(ROOT, "src/components", f)),
+  path.join(ROOT, "src/App.tsx"),
+];
+// 数据字段而非界面文案：新建 SOP 演示定义的 goal 会落库，不能随界面语言变。
+const DATA_LITERALS = new Set(["汇总上游并给出建议"]);
 const used = new Set();
 const leftovers = [];
 const badLocale = [];
@@ -39,7 +44,9 @@ for (const f of uniq) {
     let rest = line.replace(/L\("((?:[^"\\]|\\.)*)"\)/g, "");
     rest = rest.replace(/tr\("[^"]+",\s*"((?:[^"\\]|\\.)*)"\)/g, "");
     rest = rest.replace(/\/\/[^\n]*$/, "").replace(/\/\*.*?\*\//g, "");
-    if (/[\u4e00-\u9fff]/.test(rest)) leftovers.push(`${path.basename(f)}:${i + 1} ${rest.trim().slice(0, 80)}`);
+    if (/[\u4e00-\u9fff]/.test(rest) && ![...DATA_LITERALS].some((s) => rest.includes(s))) {
+      leftovers.push(`${path.basename(f)}:${i + 1} ${rest.trim().slice(0, 80)}`);
+    }
   });
 }
 

@@ -10,7 +10,7 @@ import LlmPanel from "./components/LlmPanel";
 import ConfigPanel from "./components/ConfigPanel";
 import UserPanel from "./components/UserPanel";
 import { applyTheme, currentTheme, themeFromBackend } from "./lib/theme";
-import { applyLang, currentLang, formatTime, langFromBackend, t as trFn, type Dict } from "./lib/i18n";
+import { applyLang, currentLang, formatTime, L, langFromBackend, t as trFn, type Dict } from "./lib/i18n";
 import zhDict from "./i18n/zh.json";
 import enDict from "./i18n/en.json";
 import SopCanvas from "./components/SopCanvas";
@@ -261,7 +261,7 @@ export default function App() {
 
   // 启动 run 后直接切到甘特图：后台线程逐步推进，事件到达会自动刷新详情，色带逐条长出。
   async function runAndOpen(start: () => Promise<{ runId: string }>) {
-    setBusy("启动");
+    setBusy(L("启动"));
     setErr("");
     try {
       const { runId } = await start();
@@ -315,7 +315,7 @@ export default function App() {
           <span className="app-brand-sub">{tr("app.subtitle", "人机协同电商运营工作台")}</span>
         </div>
         <div className="app-topbar-right">
-          <span className="app-topbar-tag">{tr("app.tagline", "工具即数据")}</span>
+          <span className="app-topbar-tag">{tr("app.tagline", L("扫描·优化·运营"))}</span>
           <span className="app-topbar-tag">agentbi.tech</span>
         </div>
       </header>
@@ -343,7 +343,7 @@ export default function App() {
             <span className="app-user-label" data-user-label="1" title={currentUser ? `${currentUser.displayName}（@${currentUser.username}）· ${currentUser.role}` : tr("app.anonymous", "未登录")}>
               {currentUser ? `${currentUser.displayName} · ${currentUser.role}` : tr("app.anonymous", "未登录")}
             </span>
-            <button className="app-user-login" onClick={() => setTab("user")} title="用户与权限">
+            <button className="app-user-login" onClick={() => setTab("user")} title={L("用户与权限")}>
               {currentUser ? <UserRound size={13} /> : <LogIn size={13} />}
               {currentUser ? tr("app.manage", "管理") : tr("app.login", "登录")}
             </button>
@@ -355,44 +355,44 @@ export default function App() {
           {err && <p className="err" data-testid="error">{err}</p>}
 
       {tab === "canvas" ? (
-        !data ? <p>加载中…</p> : (
+        !data ? <p>{L("加载中…")}</p> : (
           <>
             <section className="actions">
               <select value={selCanvasSop} onChange={(e) => setSelCanvasSop(e.target.value)}>
-                <option value="">选一条 SOP 查看画布</option>
+                <option value="">{L("选一条 SOP 查看画布")}</option>
                 {data.sops.map((s) => (
                   <option key={s.id} value={s.id}>{s.name} · v{s.version}</option>
                 ))}
               </select>
-              <button data-testid="canvas-mode-edit" className={`tab canvas-mode${canvasMode === "edit" ? " on" : ""}`} onClick={() => setCanvasMode("edit")}>编辑</button>
-              <button data-testid="canvas-mode-read" className={`tab canvas-mode${canvasMode === "read" ? " on" : ""}`} onClick={() => setCanvasMode("read")}>只读</button>
-              <button data-testid="canvas-mode-lane" className={`tab canvas-mode${canvasMode === "lane" ? " on" : ""}`} onClick={() => setCanvasMode("lane")}>泳道</button>
-              <button data-testid="sop-create" onClick={() => { setSopDialog("create"); setSopNameDraft(""); setErr(""); }}>+ 新建 SOP</button>
-              <button data-testid="sop-delete" disabled={!selCanvasSop} onClick={() => { setSopDialog("delete"); setSopConfirmDraft(""); setErr(""); }}>删除 SOP</button>
+              <button data-testid="canvas-mode-edit" className={`tab canvas-mode${canvasMode === "edit" ? " on" : ""}`} onClick={() => setCanvasMode("edit")}>{L("编辑")}</button>
+              <button data-testid="canvas-mode-read" className={`tab canvas-mode${canvasMode === "read" ? " on" : ""}`} onClick={() => setCanvasMode("read")}>{L("只读")}</button>
+              <button data-testid="canvas-mode-lane" className={`tab canvas-mode${canvasMode === "lane" ? " on" : ""}`} onClick={() => setCanvasMode("lane")}>{L("泳道")}</button>
+              <button data-testid="sop-create" onClick={() => { setSopDialog("create"); setSopNameDraft(""); setErr(""); }}>{L("+ 新建 SOP")}</button>
+              <button data-testid="sop-delete" disabled={!selCanvasSop} onClick={() => { setSopDialog("delete"); setSopConfirmDraft(""); setErr(""); }}>{L("删除 SOP")}</button>
             </section>
             {sopDialog === "create" && (
               <section className="sop-dialog" data-testid="create-dialog">
-                <label className="row">SOP 名称 <input value={sopNameDraft} onChange={(e) => setSopNameDraft(e.target.value)} placeholder="例如：每日异常巡检" /></label>
+                <label className="row">{L("SOP 名称")}<input value={sopNameDraft} onChange={(e) => setSopNameDraft(e.target.value)} placeholder={L("例如：每日异常巡检")} /></label>
                 <div className="row actions">
-                  <button onClick={createSop} disabled={!sopNameDraft.trim() || !!busy}>{busy === "create-sop" ? "创建中…" : "创建"}</button>
-                  <button onClick={() => setSopDialog("")}>取消</button>
+                  <button onClick={createSop} disabled={!sopNameDraft.trim() || !!busy}>{busy === "create-sop" ? L("创建中…") : L("创建")}</button>
+                  <button onClick={() => setSopDialog("")}>{L("取消")}</button>
                 </div>
               </section>
             )}
             {sopDialog === "delete" && (
               <section className="sop-dialog danger" data-testid="delete-dialog">
-                <p>删除不可恢复。请输入 SOP 名称 <strong>{data?.sops.find((s) => s.id === selCanvasSop)?.name}</strong> 确认：</p>
-                <label className="row">确认名称 <input value={sopConfirmDraft} onChange={(e) => setSopConfirmDraft(e.target.value)} /></label>
+                <p>{L("删除不可恢复。请输入 SOP 名称")} <strong>{data?.sops.find((s) => s.id === selCanvasSop)?.name}</strong>{L("确认：")}</p>
+                <label className="row">{L("确认名称")}<input value={sopConfirmDraft} onChange={(e) => setSopConfirmDraft(e.target.value)} /></label>
                 <div className="row actions">
-                  <button className="danger" onClick={deleteSop} disabled={sopConfirmDraft !== data?.sops.find((s) => s.id === selCanvasSop)?.name || !!busy}>{busy === "delete-sop" ? "删除中…" : "确认删除"}</button>
-                  <button onClick={() => setSopDialog("")}>取消</button>
+                  <button className="danger" onClick={deleteSop} disabled={sopConfirmDraft !== data?.sops.find((s) => s.id === selCanvasSop)?.name || !!busy}>{busy === "delete-sop" ? L("删除中…") : L("确认删除")}</button>
+                  <button onClick={() => setSopDialog("")}>{L("取消")}</button>
                 </div>
               </section>
             )}
             {selCanvasSop ? (
               (() => {
                 const sop = data.sops.find((s) => s.id === selCanvasSop);
-                if (!sop) return <p className="empty">SOP 不存在。</p>;
+                if (!sop) return <p className="empty">{L("SOP 不存在。")}</p>;
                 return canvasMode === "edit"
                   ? <SopEditor sop={sop} onSaved={refresh} />
                   : canvasMode === "lane"
@@ -400,7 +400,7 @@ export default function App() {
                     : <SopCanvas sop={sop} />;
               })()
             ) : (
-              <p className="empty">先选一条 SOP。</p>
+              <p className="empty">{L("先选一条 SOP。")}</p>
             )}
           </>
         )
@@ -415,42 +415,42 @@ export default function App() {
       ) : tab === "llm" ? (
         <LlmPanel onError={setErr} />
       ) : tab === "config" ? (
-        <ConfigPanel onError={setErr} />
+        <ConfigPanel onError={setErr} lang={lang} onLangChange={setLang} />
       ) : (
       <>
       {!data ? (
-        <p>加载中…</p>
+        <p>{L("加载中…")}</p>
       ) : (
         <>
           {data.sops.length === 0 && (
-            <section className="card"><p className="empty">还没有 SOP。</p></section>
+            <section className="card"><p className="empty">{L("还没有 SOP。")}</p></section>
           )}
 
           {tab === "board" && (
           <>
           <section className="card board-header" data-testid="board-header">
             <div className="board-header-left">
-              <div className="board-view-switch" role="tablist" aria-label="看板视图">
-                <button className={boardView === "board" ? "tab on" : "tab"} onClick={() => setBoardView("board")}>看板·状态机</button>
-                <button className={boardView === "gantt" ? "tab on" : "tab"} onClick={() => setBoardView("gantt")}>时间·甘特图</button>
-                <button className={boardView === "lane" ? "tab on" : "tab"} onClick={() => setBoardView("lane")}>泳道图</button>
+              <div className="board-view-switch" role="tablist" aria-label={L("看板视图")}>
+                <button className={boardView === "board" ? "tab on" : "tab"} onClick={() => setBoardView("board")}>{L("看板·状态机")}</button>
+                <button className={boardView === "gantt" ? "tab on" : "tab"} onClick={() => setBoardView("gantt")}>{L("时间·甘特图")}</button>
+                <button className={boardView === "lane" ? "tab on" : "tab"} onClick={() => setBoardView("lane")}>{L("泳道图")}</button>
               </div>
             </div>
             <div className="board-header-right">
               <div className="board-stats" data-testid="board-stats">
-                <span className="board-stats-label">运行次数（点击查看任务）</span>
+                <span className="board-stats-label">{L("运行次数（点击查看任务）")}</span>
                 <button className={`stat-pill doing${pillFilter === "all" ? " on" : ""}`}
-                  onClick={(e) => openPill(e, "all")}>运行 <strong>{countRuns}</strong> 次</button>
+                  onClick={(e) => openPill(e, "all")}>{L("运行")} <strong>{countRuns}</strong> {L("次")}</button>
                 <button className={`stat-pill done${pillFilter === "done" ? " on" : ""}`}
-                  onClick={(e) => openPill(e, "done")}>完成 <strong>{countDone}</strong> 次</button>
+                  onClick={(e) => openPill(e, "done")}>{L("完成")} <strong>{countDone}</strong> {L("次")}</button>
                 <button className={`stat-pill failed${pillFilter === "failed" ? " on" : ""}`}
-                  onClick={(e) => openPill(e, "failed")}>失败 <strong>{countFailed}</strong> 次</button>
+                  onClick={(e) => openPill(e, "failed")}>{L("失败")} <strong>{countFailed}</strong> {L("次")}</button>
               </div>
               <button
                 className="fullscreen-toggle"
                 onClick={() => setContentFull((v) => !v)}
-                title={contentFull ? "退出全屏" : "内容区全屏"}
-              >{contentFull ? "退出全屏" : "全屏"}</button>
+                title={contentFull ? L("退出全屏") : L("内容区全屏")}
+              >{contentFull ? L("退出全屏") : L("全屏")}</button>
               <div className="sop-picker" data-testid="sop-picker">
                 <button
                   ref={pickerBtnRef}
@@ -465,17 +465,17 @@ export default function App() {
                     setSopPickerOpen(true);
                   }}
                 >
-                  {activeSop ? `${activeSop.name} · v${activeSop.version}` : "选择 SOP"}<ChevronDown size={14} />
+                  {activeSop ? `${activeSop.name} · v${activeSop.version}` : L("选择 SOP")}<ChevronDown size={14} />
                 </button>
                 {sopPickerOpen && <div className="sop-picker-away" onClick={() => setSopPickerOpen(false)} />}
                 {sopPickerOpen && <div className="sop-picker-menu" data-sop-menu="1" style={{ top: pickerPos?.top, left: pickerPos?.left }}>
                   <div className="sop-picker-filters">
-                    <label>起<input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} /></label>
-                    <label>止<input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} /></label>
-                    <button disabled={!!busy} onClick={() => act("刷新", refresh)}>刷新</button>
+                    <label>{L("起")} <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} /></label>
+                    <label>{L("止")} <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} /></label>
+                    <button disabled={!!busy} onClick={() => act(L("刷新"), refresh)}>{L("刷新")}</button>
                   </div>
                   {pickerSops.length === 0 ? (
-                    <p className="empty">该日期范围内没有运行记录，换个日期试试。</p>
+                    <p className="empty">{L("该日期范围内没有运行记录，换个日期试试。")}</p>
                   ) : (
                     <ul className="list sop-picker-list">
                       {pickerSops.map((s) => {
@@ -494,25 +494,25 @@ export default function App() {
                               <strong>{s.name}</strong> <span className="ver">v{s.version}</span>
                             </div>
                             <div className="row actions sop-picker-actions">
-                              <button disabled={!!busy} onClick={(e) => { e.stopPropagation(); void runAndOpen(() => runStart(s.id)); }}>手动运行</button>
-                              <button disabled={!!busy} onClick={(e) => { e.stopPropagation(); void runAndOpen(() => runAsAgent(s.id)); }}>以 agent 跑</button>
-                              <button disabled={!!busy} onClick={(e) => { e.stopPropagation(); void act("启停", () => sopSetEnabled(s.id, !s.enabled)); }}>
-                                {s.enabled ? "停用" : "启用"}
+                              <button disabled={!!busy} onClick={(e) => { e.stopPropagation(); void runAndOpen(() => runStart(s.id)); }}>{L("手动运行")}</button>
+                              <button disabled={!!busy} onClick={(e) => { e.stopPropagation(); void runAndOpen(() => runAsAgent(s.id)); }}>{L("以 agent 跑")}</button>
+                              <button disabled={!!busy} onClick={(e) => { e.stopPropagation(); void act(L("启停"), () => sopSetEnabled(s.id, !s.enabled)); }}>
+                                {s.enabled ? L("停用") : L("启用")}
                               </button>
                               {sched ? (
-                                <button disabled={!!busy} onClick={(e) => { e.stopPropagation(); void act("停自动", () => scheduleSet(s.id, false, 0, null)); }}>停自动</button>
+                                <button disabled={!!busy} onClick={(e) => { e.stopPropagation(); void act(L("停自动"), () => scheduleSet(s.id, false, 0, null)); }}>{L("停自动")}</button>
                               ) : (
                                 <select
                                   disabled={!!busy}
                                   value="0"
                                   onClick={(e) => e.stopPropagation()}
-                                  onChange={(e) => { if (e.target.value !== "0") void act("设自动", () => scheduleSet(s.id, true, Number(e.target.value), null)); }}
+                                  onChange={(e) => { if (e.target.value !== "0") void act(L("设自动"), () => scheduleSet(s.id, true, Number(e.target.value), null)); }}
                                 >
-                                  <option value="0">设自动</option>
-                                  <option value="600">10 分钟</option>
-                                  <option value="1800">30 分钟</option>
-                                  <option value="3600">1 小时</option>
-                                  <option value="86400">1 天</option>
+                                  <option value="0">{L("设自动")}</option>
+                                  <option value="600">{L("10 分钟")}</option>
+                                  <option value="1800">{L("30 分钟")}</option>
+                                  <option value="3600">{L("1 小时")}</option>
+                                  <option value="86400">{L("1 天")}</option>
                                 </select>
                               )}
                             </div>
@@ -531,11 +531,11 @@ export default function App() {
               <div className="sop-picker-away" onClick={() => setPillFilter("")} />
               <div className="sop-picker-menu pill-menu" data-testid="pill-drill" style={{ top: pillPos?.top, left: pillPos?.left }}>
                 <div className="row pill-menu-head">
-                  <strong>{pillFilter === "all" ? "全部运行" : pillFilter === "done" ? "完成" : "失败/取消"}任务（{pillRuns.length}）</strong>
-                  <button className="pill-drill-close" onClick={() => setPillFilter("")}>收起</button>
+                  <strong>{pillFilter === "all" ? L("全部运行") : pillFilter === "done" ? L("完成") : L("失败/取消")} {L("任务")}（{pillRuns.length}）</strong>
+                  <button className="pill-drill-close" onClick={() => setPillFilter("")}>{L("收起")}</button>
                 </div>
                 {pillRuns.length === 0 ? (
-                  <p className="empty">该状态下暂无任务。</p>
+                  <p className="empty">{L("该状态下暂无任务。")}</p>
                 ) : (
                   <ul className="list sop-picker-list">
                     {pillRuns.map((r) => (
@@ -551,8 +551,8 @@ export default function App() {
                         <div className="pill-task-name">{data?.sops.find((s) => s.id === r.sopId)?.name ?? r.sopId}</div>
                         <div className="row pill-task-meta">
                           <span className="pill-task-status">{statusLabel(r.status)}</span>
-                          <span>日期 {dayStr(r.startedAt ?? 0)}</span>
-                          <span>时间 {clockStr(r.startedAt)}</span>
+                          <span>{L("日期")} {dayStr(r.startedAt ?? 0)}</span>
+                          <span>{L("时间")} {clockStr(r.startedAt)}</span>
                         </div>
                       </li>
                     ))}
@@ -567,14 +567,14 @@ export default function App() {
               <>
                 <h2>{activeSop.name} <span className="ver">v{activeSop.version}</span></h2>
                 <p className="sop-definition">
-                  {sopNodeCount(activeSop.definition)} 个节点 · 风险 {activeSop.risk} · 归属 {activeSop.ownerPolicy}
+                  {sopNodeCount(activeSop.definition)} {L("个节点")} · {L("风险")} {activeSop.risk} · {L("归属")} {activeSop.ownerPolicy}
                 </p>
                 <div className="row sub-row">
-                  <span>统计范围：{dateFrom || "不限"} ~ {dateTo || "不限"} · {activeSop.name}</span>
+                  <span>{L("统计范围：")}{dateFrom || L("不限")} ~ {dateTo || L("不限")} · {activeSop.name}</span>
                 </div>
               </>
             ) : (
-              <p className="empty">该日期范围内暂无可展示的 SOP，试试放宽日期或从右上角选择。</p>
+              <p className="empty">{L("该日期范围内暂无可展示的 SOP，试试放宽日期或从右上角选择。")}</p>
             )}
           </section>
 
@@ -584,16 +584,16 @@ export default function App() {
           {boardView === "gantt" && (
             <section className="card board-gantt" data-testid="board-gantt">
               {!ganttDetail || ganttDetail.run.id !== activeGanttId ? (
-                <p className="empty">{activeGanttId ? "加载运行详情…" : "该日期范围内没有运行记录。"}</p>
+                <p className="empty">{activeGanttId ? L("加载运行详情…") : L("该日期范围内没有运行记录。")}</p>
               ) : (
                 <>
                   <div className="row gantt-detail-head">
-                    <h2>运行详情</h2>
+                    <h2>{L("运行详情")}</h2>
                     <span className="ver">{ganttDetail.run.id}</span>
                     <span className="pill">{statusLabel(ganttDetail.run.status)}</span>
                     {ganttDetail.gates.some((g) => g.decidedAt === null) && (
                       <span className="pill off" data-testid="gate-pending-badge">
-                        待你批准 {ganttDetail.gates.filter((g) => g.decidedAt === null).length} 项
+                        {L("待你批准")} {ganttDetail.gates.filter((g) => g.decidedAt === null).length} {L("项")}
                       </span>
                     )}
                   </div>
@@ -601,37 +601,37 @@ export default function App() {
                     const pending = ganttDetail.gates.filter((g) => g.decidedAt === null);
                     if (!pending.length) return null;
                     const reasonZh: Record<string, string> = {
-                      anomaly_review: "异常清单审核", pause: "暂停确认", takeover: "人工接管确认",
-                      acceptance: "验收确认",
+                      anomaly_review: L("异常清单审核"), pause: L("暂停确认"), takeover: L("人工接管确认"),
+                      acceptance: L("验收确认"),
                     };
                     return (
                       <div className="stack gantt-action-box gate-top" data-testid="gate-approve-box">
-                        <h3>待你处理 · {pending.length} 个人工门</h3>
-                        <p className="sub-row">危险操作（退款 / 补发 / 补偿）必须在这里由人确认；批准或驳回后，流程才会继续。</p>
+                        <h3>{L("待你处理")} · {pending.length} {L("个人工门")}</h3>
+                        <p className="sub-row">{L("危险操作（退款 / 补发 / 补偿）必须在这里由人确认；批准或驳回后，流程才会继续。")}</p>
                         {pending.map((g) => (
                           <div className="gate-card" key={g.id} data-gate-id={g.id}>
                             <div className="row">
                               <strong>{reasonZh[g.reason] ?? g.reason}</strong>
-                              <span className="ver">步骤 {g.stepId}</span>
+                              <span className="ver">{L("步骤")} {g.stepId}</span>
                             </div>
                             <p className="sub-row">{g.prompt}</p>
                             <div className="row actions">
                               <button disabled={!!busy} data-gate-action="approve"
-                                onClick={() => act("批准", async () => { await gateDecide(g.id, "approve", arbNote || undefined); setGanttDetail(await runGet(ganttDetail.run.id)); })}>批准通过</button>
+                                onClick={() => act(L("批准"), async () => { await gateDecide(g.id, "approve", arbNote || undefined); setGanttDetail(await runGet(ganttDetail.run.id)); })}>{L("批准通过")}</button>
                               <button disabled={!!busy} data-gate-action="reject"
-                                onClick={() => act("驳回", async () => { await gateDecide(g.id, "reject", arbNote || undefined); setGanttDetail(await runGet(ganttDetail.run.id)); })}>驳回</button>
+                                onClick={() => act(L("驳回"), async () => { await gateDecide(g.id, "reject", arbNote || undefined); setGanttDetail(await runGet(ganttDetail.run.id)); })}>{L("驳回")}</button>
                             </div>
                           </div>
                         ))}
-                        <label className="stack">批准 / 驳回说明（可选，留痕）
-                          <input value={arbNote} onChange={(e) => setArbNote(e.target.value)} placeholder="写明理由" />
+                        <label className="stack">{L("批准 / 驳回说明（可选，留痕）")}
+                          <input value={arbNote} onChange={(e) => setArbNote(e.target.value)} placeholder={L("写明理由")} />
                         </label>
                       </div>
                     );
                   })()}
                   <RunGantt detail={ganttDetail} />
                   <details className="steps-fold">
-                    <summary>步骤明细（{ganttDetail.steps.length}）</summary>
+                    <summary>{L("步骤明细（")}{ganttDetail.steps.length}）</summary>
                     <ol className="steps">
                       {ganttDetail.steps.map((s) => (
                         <li key={s.id} data-testid="step-item">
@@ -642,31 +642,31 @@ export default function App() {
                       ))}
                     </ol>
                   </details>
-                  <h3>验收</h3>
+                  <h3>{L("验收")}</h3>
                   <ul className="list">
                     {ganttDetail.acceptance.map((a) => (
                       <li key={a.id}>{a.passed ? "✓" : "✗"} {a.criterion}</li>
                     ))}
-                    {ganttDetail.acceptance.length === 0 && <li className="empty">无验收项</li>}
+                    {ganttDetail.acceptance.length === 0 && <li className="empty">{L("无验收项")}</li>}
                   </ul>
                   {(ganttDetail.run.status === "rejected" || ganttDetail.run.status === "review") && (
                     <div className="stack gantt-action-box" data-testid="arbitration-box">
-                      <label className="stack">仲裁/重试说明（可选，留痕）
-                        <input value={arbNote} onChange={(e) => setArbNote(e.target.value)} placeholder="写明理由" />
+                      <label className="stack">{L("仲裁/重试说明（可选，留痕）")}
+                        <input value={arbNote} onChange={(e) => setArbNote(e.target.value)} placeholder={L("写明理由")} />
                       </label>
                       <div className="row actions">
                         {ganttDetail.run.status === "rejected" && (
-                          <button disabled={!!busy} onClick={() => act("重试", async () => { await runRetry(ganttDetail.run.id); setGanttDetail(await runGet(ganttDetail.run.id)); })}>
-                            重试（第 2 轮）
+                          <button disabled={!!busy} onClick={() => act(L("重试"), async () => { await runRetry(ganttDetail.run.id); setGanttDetail(await runGet(ganttDetail.run.id)); })}>
+                            {L("重试（第 2 轮）")}
                           </button>
                         )}
                         {ganttDetail.run.status === "review" && (
                           <>
-                            <button disabled={!!busy} onClick={() => act("仲裁放行", async () => { await runArbitrate(ganttDetail.run.id, "resume", arbNote || undefined); setGanttDetail(await runGet(ganttDetail.run.id)); })}>
-                              仲裁放行
+                            <button disabled={!!busy} onClick={() => act(L("仲裁放行"), async () => { await runArbitrate(ganttDetail.run.id, "resume", arbNote || undefined); setGanttDetail(await runGet(ganttDetail.run.id)); })}>
+                              {L("仲裁放行")}
                             </button>
-                            <button disabled={!!busy} onClick={() => act("仲裁失败", async () => { await runArbitrate(ganttDetail.run.id, "fail", arbNote || undefined); setGanttDetail(await runGet(ganttDetail.run.id)); })}>
-                              仲裁失败
+                            <button disabled={!!busy} onClick={() => act(L("仲裁失败"), async () => { await runArbitrate(ganttDetail.run.id, "fail", arbNote || undefined); setGanttDetail(await runGet(ganttDetail.run.id)); })}>
+                              {L("仲裁失败")}
                             </button>
                           </>
                         )}
@@ -675,27 +675,27 @@ export default function App() {
                   )}
                   {!["done", "failed", "cancelled"].includes(ganttDetail.run.status) && (
                     <div className="stack gantt-action-box" data-testid="control-box">
-                      <h3>人工干预（保留上下文）</h3>
-                      <p className="sub-row">接管把当前步交给人工；改路径只改本次 run 的剩余节点。暂停 / 恢复只放行「暂停门」，不绕过真实人工门——真实人工门请在上方批准。</p>
-                      <label className="stack">改路径目标节点 id（当前步骤见上方步骤列表）
-                        <input value={pathTarget} onChange={(e) => setPathTarget(e.target.value)} placeholder="如 n3" />
+                      <h3>{L("人工干预（保留上下文）")}</h3>
+                      <p className="sub-row">{L("接管把当前步交给人工；改路径只改本次 run 的剩余节点。暂停 / 恢复只放行「暂停门」，不绕过真实人工门——真实人工门请在上方批准。")}</p>
+                      <label className="stack">{L("改路径目标节点 id（当前步骤见上方步骤列表）")}
+                        <input value={pathTarget} onChange={(e) => setPathTarget(e.target.value)} placeholder={L("如 n3")} />
                       </label>
                       <div className="row actions">
                         {["running", "pending"].includes(ganttDetail.run.status) && (
-                          <button disabled={!!busy} onClick={() => act("暂停", async () => { await runControl(ganttDetail.run.id, "pause"); setGanttDetail(await runGet(ganttDetail.run.id)); })}>暂停</button>
+                          <button disabled={!!busy} onClick={() => act(L("暂停"), async () => { await runControl(ganttDetail.run.id, "pause"); setGanttDetail(await runGet(ganttDetail.run.id)); })}>{L("暂停")}</button>
                         )}
                         {ganttDetail.run.status === "wait_human" &&
                           (() => {
                             const pending = ganttDetail.gates.filter((g) => g.decidedAt === null);
                             const onlyPause = pending.length === 0 || pending.every((g) => g.reason === "pause");
                             return onlyPause ? (
-                              <button disabled={!!busy} onClick={() => act("恢复", async () => { await runControl(ganttDetail.run.id, "resume", undefined, arbNote || undefined); setGanttDetail(await runGet(ganttDetail.run.id)); })}>恢复（暂停门）</button>
+                              <button disabled={!!busy} onClick={() => act(L("恢复"), async () => { await runControl(ganttDetail.run.id, "resume", undefined, arbNote || undefined); setGanttDetail(await runGet(ganttDetail.run.id)); })}>{L("恢复（暂停门）")}</button>
                             ) : (
-                              <span className="sub-row">有真实人工门待批准，「恢复」不可用——请在上方批准。</span>
+                              <span className="sub-row">{L("有真实人工门待批准，「恢复」不可用——请在上方批准。")}</span>
                             );
                           })()}
-                        <button disabled={!!busy} onClick={() => act("接管", async () => { await runControl(ganttDetail.run.id, "takeover", undefined, arbNote || undefined); setGanttDetail(await runGet(ganttDetail.run.id)); })}>接管当前步</button>
-                        <button disabled={!!busy} onClick={() => act("改路径", async () => { await runControl(ganttDetail.run.id, "change_path", pathTarget, arbNote || undefined); setGanttDetail(await runGet(ganttDetail.run.id)); })}>改路径</button>
+                        <button disabled={!!busy} onClick={() => act(L("接管"), async () => { await runControl(ganttDetail.run.id, "takeover", undefined, arbNote || undefined); setGanttDetail(await runGet(ganttDetail.run.id)); })}>{L("接管当前步")}</button>
+                        <button disabled={!!busy} onClick={() => act(L("改路径"), async () => { await runControl(ganttDetail.run.id, "change_path", pathTarget, arbNote || undefined); setGanttDetail(await runGet(ganttDetail.run.id)); })}>{L("改路径")}</button>
                       </div>
                     </div>
                   )}
@@ -707,7 +707,7 @@ export default function App() {
             <section className="card" data-testid="board-lane">
               {activeSop
                 ? <SopLaneCanvas sop={activeSop} steps={ganttDetail && ganttDetail.run.sopId === activeSop.id ? ganttDetail.steps : []} />
-                : <p className="empty">先选一条 SOP。</p>}
+                : <p className="empty">{L("先选一条 SOP。")}</p>}
             </section>
           )}
           </>
@@ -716,34 +716,34 @@ export default function App() {
           {tab === "stats" && (
           <>
           <section className="card">
-            <div className="history-tabs" role="tablist" aria-label="历史分析">
-              <button className={historySub === "query" ? "tab on" : "tab"} onClick={() => setHistorySub("query")}>历史查询</button>
-              <button className={historySub === "stats" ? "tab on" : "tab"} onClick={() => setHistorySub("stats")}>历史统计</button>
+            <div className="history-tabs" role="tablist" aria-label={L("历史分析")}>
+              <button className={historySub === "query" ? "tab on" : "tab"} onClick={() => setHistorySub("query")}>{L("历史查询")}</button>
+              <button className={historySub === "stats" ? "tab on" : "tab"} onClick={() => setHistorySub("stats")}>{L("历史统计")}</button>
             </div>
           </section>
 
           {historySub === "query" ? (
           <section className="card" data-testid="history-query">
-            <h2>历史查询</h2>
+            <h2>{L("历史查询")}</h2>
             <div className="row history-filters">
-              <label>起<input type="date" value={historyFrom} onChange={(e) => setHistoryFrom(e.target.value)} /></label>
-              <label>止<input type="date" value={historyTo} onChange={(e) => setHistoryTo(e.target.value)} /></label>
+              <label>{L("起")} <input type="date" value={historyFrom} onChange={(e) => setHistoryFrom(e.target.value)} /></label>
+              <label>{L("止")} <input type="date" value={historyTo} onChange={(e) => setHistoryTo(e.target.value)} /></label>
               <label>SOP
                 <select value={historySop} onChange={(e) => setHistorySop(e.target.value)}>
-                  <option value="">全部</option>
+                  <option value="">{L("全部")}</option>
                   {data.sops.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
                 </select>
               </label>
-              <label>状态
+              <label>{L("状态")}
                 <select value={historyStatus} onChange={(e) => setHistoryStatus(e.target.value)}>
-                  <option value="">全部</option>
+                  <option value="">{L("全部")}</option>
                   {Object.keys(STATUS_ZH).map((k) => <option key={k} value={k}>{statusLabel(k)}</option>)}
                 </select>
               </label>
             </div>
-            <p className="sub-row">共 {historyRuns.length} 条记录（按开始日期）</p>
+            <p className="sub-row">{L("共")} {historyRuns.length} {L("条记录（按开始日期）")}</p>
             {historyRuns.length === 0 ? (
-              <p className="empty">没有符合条件的记录。</p>
+              <p className="empty">{L("没有符合条件的记录。")}</p>
             ) : (
               <ul className="list">
                 {historyRuns.map((r) => (
@@ -754,7 +754,7 @@ export default function App() {
                       <span>{dayStr(r.startedAt ?? 0)}</span>
                     </div>
                     <div className="row actions">
-                      <button onClick={() => focusRun(r.id)}>查看甘特图</button>
+                      <button onClick={() => focusRun(r.id)}>{L("查看甘特图")}</button>
                     </div>
                   </li>
                 ))}
@@ -763,45 +763,45 @@ export default function App() {
           </section>
           ) : (
           <section className="card" data-testid="board-summary">
-            <h2>完成度看板</h2>
+            <h2>{L("完成度看板")}</h2>
             <div className="row board-periods">
               {[data.board.day, data.board.week].map((p) => (
                 <div key={p.label} className="board-period">
                   <strong>{p.label}</strong>
-                  <span>共 {p.total}</span>
-                  <span>完成 {p.done}</span>
-                  <span>进行中 {p.running}</span>
-                  <span>等人工 {p.waitHuman}</span>
-                  <span>打回 {p.rejected}</span>
-                  <span>失败 {p.failed}</span>
-                  <span>取消 {p.cancelled}</span>
+                  <span>{L("共")} {p.total}</span>
+                  <span>{L("完成")} {p.done}</span>
+                  <span>{L("进行中")} {p.running}</span>
+                  <span>{L("等人工")} {p.waitHuman}</span>
+                  <span>{L("打回")} {p.rejected}</span>
+                  <span>{L("失败")} {p.failed}</span>
+                  <span>{L("取消")} {p.cancelled}</span>
                 </div>
               ))}
             </div>
             <details className="stats-fold">
-              <summary>统计明细（按 SOP / 按风险，点击展开）</summary>
-            <h3>按 SOP 聚合（累计）</h3>
+              <summary>{L("统计明细（按 SOP / 按风险，点击展开）")}</summary>
+            <h3>{L("按 SOP 聚合（累计）")}</h3>
             <table className="board-table">
-              <thead><tr><th>SOP</th><th>总</th><th>完成</th><th>等人工</th><th>失败</th></tr></thead>
+              <thead><tr><th>SOP</th><th>{L("总")}</th><th>{L("完成")}</th><th>{L("等人工")}</th><th>{L("失败")}</th></tr></thead>
               <tbody>
                 {data.board.bySop.map((g) => (
                   <tr key={g.key} data-board-sop={g.key}>
                     <td>{g.label}</td><td>{g.total}</td><td>{g.done}</td><td>{g.waitHuman}</td><td>{g.failed}</td>
                   </tr>
                 ))}
-                {data.board.bySop.length === 0 && <tr><td colSpan={5} className="empty">暂无运行记录</td></tr>}
+                {data.board.bySop.length === 0 && <tr><td colSpan={5} className="empty">{L("暂无运行记录")}</td></tr>}
               </tbody>
             </table>
-            <h3>按风险分类聚合（累计，risk 维度）</h3>
+            <h3>{L("按风险分类聚合（累计，risk 维度）")}</h3>
             <table className="board-table">
-              <thead><tr><th>风险</th><th>总</th><th>完成</th><th>等人工</th><th>失败</th></tr></thead>
+              <thead><tr><th>{L("风险")}</th><th>{L("总")}</th><th>{L("完成")}</th><th>{L("等人工")}</th><th>{L("失败")}</th></tr></thead>
               <tbody>
                 {data.board.byRisk.map((g) => (
                   <tr key={g.key} data-board-risk={g.key}>
                     <td>{g.key}</td><td>{g.total}</td><td>{g.done}</td><td>{g.waitHuman}</td><td>{g.failed}</td>
                   </tr>
                 ))}
-                {data.board.byRisk.length === 0 && <tr><td colSpan={5} className="empty">暂无运行记录</td></tr>}
+                {data.board.byRisk.length === 0 && <tr><td colSpan={5} className="empty">{L("暂无运行记录")}</td></tr>}
               </tbody>
             </table>
             <p className="sub-row" style={{ marginTop: 10 }}>{data.board.scopeNote}</p>
@@ -821,9 +821,9 @@ export default function App() {
         <div className="app-lock" data-lock="1">
           <div className="app-lock-card">
             <LockKeyhole size={30} strokeWidth={1.6} />
-            <div className="lock-title">请先登录</div>
-            <div className="lock-sub">登录后可查看内容、按角色使用工具与运行 SOP。</div>
-            <button onClick={() => setTab("user")}>去登录 / 管理用户</button>
+            <div className="lock-title">{L("请先登录")}</div>
+            <div className="lock-sub">{L("登录后可查看内容、按角色使用工具与运行 SOP。")}</div>
+            <button onClick={() => setTab("user")}>{L("去登录 / 管理用户")}</button>
           </div>
         </div>
       )}

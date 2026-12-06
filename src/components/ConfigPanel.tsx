@@ -12,11 +12,11 @@ import {
   type McpServerInfo, type DiscoveredTool, type PlatformPreset,
 } from "../lib/ipc";
 import { currentTheme, saveTheme, type Theme } from "../lib/theme";
-import { applyLang, currentLang, saveLang, t as tr, type Dict, type Lang } from "../lib/i18n";
+import { applyLang, saveLang, t as tr, type Dict, type Lang } from "../lib/i18n";
 import zhDict from "../i18n/zh.json";
 import enDict from "../i18n/en.json";
 
-export default function ConfigPanel({ onError }: { onError: (s: string) => void }) {
+export default function ConfigPanel({ onError, lang, onLangChange }: { onError: (s: string) => void; lang: Lang; onLangChange: (l: Lang) => void }) {
   const [cfg, setCfg] = useState<Record<string, string>>({});
   const [servers, setServers] = useState<McpServerInfo[]>([]);
   const [draft, setDraft] = useState<Record<string, string>>({});
@@ -24,7 +24,6 @@ export default function ConfigPanel({ onError }: { onError: (s: string) => void 
   const [secretsPath, setSecretsPath] = useState("");
   const [busy, setBusy] = useState("");
   const [theme, setTheme] = useState<Theme>(currentTheme());
-  const [lang, setLang] = useState<Lang>(currentLang());
   const dict: Dict = lang === "en" ? (enDict as Dict) : (zhDict as Dict);
   const t = (k: string, fallback: string) => tr(dict, k, fallback);
   // MCP 工具发现：每个 server 独立展开；selected 存勾选的工具名集合。
@@ -103,7 +102,7 @@ export default function ConfigPanel({ onError }: { onError: (s: string) => void 
 
   const switchLang = async (l: Lang) => {
     if (l === lang) return;
-    setLang(l);
+    onLangChange(l); // 语言状态归 App 所有：App 重渲染后全部 tr()/L() 文案跟着切
     applyLang(l);
     try { await saveLang(l, configSet); onError(""); }
     catch (e) { onError(errMessage(e)); }  // DOM 已切、本地已存；后端写失败只提示

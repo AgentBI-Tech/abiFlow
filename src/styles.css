@@ -93,8 +93,9 @@ button {
   box-shadow: var(--shadow);
 }
 button:hover:not(:disabled) { background: var(--panel-2); border-color: var(--brand-deep); }
-/* 主题切换：选中态用 brand 高亮 */
-[data-testid="theme-switch"] button[data-active="true"] {
+/* 主题 / 语言切换：选中态用 brand 高亮 */
+[data-testid="theme-switch"] button[data-active="true"],
+[data-testid="lang-switch"] button[data-active="true"] {
   background: var(--brand-soft); color: var(--brand-deep); border-color: var(--brand); font-weight: 700;
 }
 button:active:not(:disabled) { transform: translateY(1px); }
