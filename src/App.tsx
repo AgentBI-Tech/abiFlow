@@ -150,7 +150,7 @@ export default function App() {
         version: 1,
         nodes: [
           { id: "n0", type: "start", config: {} },
-          { id: "n1", type: "agent_step", config: { goal: "汇总上游并给出建议", owner: "agent" } },
+          { id: "n1", type: "agent_step", config: { goal: L("汇总上游并给出建议"), owner: "agent" } },
           { id: "n2", type: "acceptance", config: { criteria: ["steps.n1.status == done"] } },
           { id: "n3", type: "end", config: {} },
         ],
@@ -394,10 +394,10 @@ export default function App() {
                 const sop = data.sops.find((s) => s.id === selCanvasSop);
                 if (!sop) return <p className="empty">{L("SOP 不存在。")}</p>;
                 return canvasMode === "edit"
-                  ? <SopEditor sop={sop} onSaved={refresh} />
+                  ? <SopEditor sop={sop} lang={lang} onSaved={refresh} />
                   : canvasMode === "lane"
                     ? <SopLaneCanvas sop={sop} steps={ganttDetail?.run.sopId === sop.id ? ganttDetail.steps : []} />
-                    : <SopCanvas sop={sop} />;
+                    : <SopCanvas sop={sop} lang={lang} />;
               })()
             ) : (
               <p className="empty">{L("先选一条 SOP。")}</p>

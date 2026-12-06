@@ -120,8 +120,10 @@ export default function UserPanel({
         )}
       </div>
 
-      {open && (
-        <div className="stack" style={{ marginTop: 14 }}>
+      {/* 列表与管理操作始终可见；只有登录表单折叠。切走 tab 再回来不会因 open 重置而隐藏明细。 */}
+      <div className="stack" style={{ marginTop: 14 }}>
+        {open && (
+          <>
           {/* 登录：选本地用户 + 密码 */}
           <div className="stack" data-login-form="1">
             <strong>{L("登录")}</strong>
@@ -138,8 +140,10 @@ export default function UserPanel({
               {busy === "login" ? L("登录中…") : L("登录")}
             </button>
           </div>
+          </>
+        )}
 
-          {!canManage && (
+        {!canManage && (
             <p className="sub-row" data-manage-denied="1">{L("你不是管理员，仅能查看用户列表；建/改/删需管理员登录后操作。")}</p>
           )}
 
@@ -209,8 +213,7 @@ export default function UserPanel({
               <button disabled={!!busy} onClick={() => void doAdd()}>{busy === "add" ? L("新建中…") : L("新建用户")}</button>
             </div>
           )}
-        </div>
-      )}
+      </div>
     </div>
   );
 }

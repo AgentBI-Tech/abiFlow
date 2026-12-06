@@ -163,7 +163,7 @@ export default function ConfigPanel({ onError, lang, onLangChange }: { onError: 
       <section className="card">
         <h2>{t("config.language", L("界面语言"))}</h2>
         <p className="sub-row">{t("config.language_note", L("切换立即生效并记住选择（重启后保持）。"))}</p>
-        <div className="row actions" data-testid="lang-switch">
+        <div className="row" data-testid="lang-switch">
           <button data-active={lang === "zh"} onClick={() => switchLang("zh")}>{L("中文")}</button>
           <button data-active={lang === "en"} onClick={() => switchLang("en")}>English</button>
         </div>
@@ -172,7 +172,7 @@ export default function ConfigPanel({ onError, lang, onLangChange }: { onError: 
       <section className="card">
         <h2>{t("config.theme", L("外观主题"))}</h2>
         <p className="sub-row">{t("config.theme_note", L("默认浅色。切换立即生效并记住选择（重启后保持）。"))}</p>
-        <div className="row actions" data-testid="theme-switch">
+        <div className="row" data-testid="theme-switch">
           <button data-active={theme === "light"} onClick={() => switchTheme("light")}>{L("☀ 浅色")}</button>
           <button data-active={theme === "dark"} onClick={() => switchTheme("dark")}>{L("☾ 深色")}</button>
         </div>

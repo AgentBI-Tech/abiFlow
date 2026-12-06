@@ -93,10 +93,19 @@ button {
   box-shadow: var(--shadow);
 }
 button:hover:not(:disabled) { background: var(--panel-2); border-color: var(--brand-deep); }
-/* 主题 / 语言切换：选中态用 brand 高亮 */
+/* 主题 / 语言切换：option 式——未选中浅绿底，选中实心品牌绿 */
+[data-testid="theme-switch"], [data-testid="lang-switch"] { margin-top: 8px; margin-bottom: 16px; gap: 8px; }
+[data-testid="theme-switch"] button,
+[data-testid="lang-switch"] button {
+  background: var(--brand-soft); color: var(--brand-deep); border-color: var(--brand);
+}
 [data-testid="theme-switch"] button[data-active="true"],
 [data-testid="lang-switch"] button[data-active="true"] {
-  background: var(--brand-soft); color: var(--brand-deep); border-color: var(--brand); font-weight: 700;
+  background: var(--brand); color: #fff; border-color: var(--brand); font-weight: 700;
+}
+[data-theme="dark"] [data-testid="theme-switch"] button[data-active="true"],
+[data-theme="dark"] [data-testid="lang-switch"] button[data-active="true"] {
+  color: #052e2b; /* 深色主题的品牌绿更亮，用深色文字保证对比 */
 }
 button:active:not(:disabled) { transform: translateY(1px); }
 button:disabled { opacity: .45; cursor: not-allowed; }

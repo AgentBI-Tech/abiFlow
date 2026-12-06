@@ -24,9 +24,9 @@ const uniq = [
   ...files.map((f) => path.join(ROOT, "src/components", f)),
   path.join(ROOT, "src/App.tsx"),
 ];
-// 数据字段而非界面文案：新建 SOP 演示定义的 goal 会落库，不能随界面语言变。
-const DATA_LITERALS = new Set(["汇总上游并给出建议"]);
 const used = new Set();
+const dynamicSources = new Set();
+const moduleLeftovers = [];
 const leftovers = [];
 const badLocale = [];
 
@@ -39,12 +39,25 @@ for (const f of uniq) {
     if (t.startsWith("//") || t.startsWith("*") || t.startsWith("/*") || t.startsWith("{/*")) return;
     for (const m of line.matchAll(/L\("((?:[^"\\]|\\.)*)"\)/g)) used.add(m[1]);
     if (/toLocale(?:String|TimeString)\("zh-CN"/.test(line)) badLocale.push(`${path.basename(f)}:${i + 1}`);
-    if (bodyStart >= 0 && i < bodyStart) return;
+    if (bodyStart >= 0 && i < bodyStart) {
+      // 常量区里的中文是动态 L(变量) 的源串（节点类型 / 角色 / 状态等），必须在字典里，
+      // 否则 L() 查不到键会回退中文，切英文时看起来像"没切换"。
+      for (const m of line.matchAll(/"((?:[^"\\]|\\.)*)"/g)) {
+        if (/[\u4e00-\u9fff]/.test(m[1])) dynamicSources.add(m[1]);
+      }
+      // 模块级函数（nodeDetail 等）在 export default 之前，这里也要查模板串/文本里的硬编码中文。
+      let rest = line.replace(/"((?:[^"\\]|\\.)*)"/g, "");
+      rest = rest.replace(/\/\/.*$/, "").replace(/\/\*.*?\*\//g, "");
+      if (/[\u4e00-\u9fff]/.test(rest)) {
+        moduleLeftovers.push(`${path.basename(f)}:${i + 1} ${rest.trim().slice(0, 80)}`);
+      }
+      return;
+    }
     // 去掉 L()/tr() 的中文 fallback 与英文 key 后再查残留中文
     let rest = line.replace(/L\("((?:[^"\\]|\\.)*)"\)/g, "");
     rest = rest.replace(/tr\("[^"]+",\s*"((?:[^"\\]|\\.)*)"\)/g, "");
     rest = rest.replace(/\/\/[^\n]*$/, "").replace(/\/\*.*?\*\//g, "");
-    if (/[\u4e00-\u9fff]/.test(rest) && ![...DATA_LITERALS].some((s) => rest.includes(s))) {
+    if (/[\u4e00-\u9fff]/.test(rest)) {
       leftovers.push(`${path.basename(f)}:${i + 1} ${rest.trim().slice(0, 80)}`);
     }
   });
@@ -52,7 +65,10 @@ for (const f of uniq) {
 
 const missing = [...used].filter((k) => !(k in en) || !(k in zh));
 check(missing.length === 0, "组件 L() 键都在字典中", missing.length ? missing.slice(0, 5).join(" | ") : `${used.size} keys`);
-check(leftovers.length === 0, "组件无残留硬编码中文", leftovers.length ? leftovers.slice(0, 8).join(" | ") : "none");
+const missingDynamic = [...dynamicSources].filter((k) => !(k in en) || !(k in zh));
+check(missingDynamic.length === 0, "动态 L(变量) 源串都在字典中", missingDynamic.length ? missingDynamic.slice(0, 5).join(" | ") : `${dynamicSources.size} keys`);
+check(leftovers.length === 0, "组件函数体无残留硬编码中文", leftovers.length ? leftovers.slice(0, 8).join(" | ") : "none");
+check(moduleLeftovers.length === 0, "模块级函数无残留硬编码中文", moduleLeftovers.length ? moduleLeftovers.slice(0, 8).join(" | ") : "none");
 check(badLocale.length === 0, "无硬编码 zh-CN 时间格式化", badLocale.length ? badLocale.join(" | ") : "none");
 
 console.log(`\n${fail === 0 ? "ALL PASS" : fail + " FAILED"}`);

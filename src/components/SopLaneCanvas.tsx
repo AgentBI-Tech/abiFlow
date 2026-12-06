@@ -43,7 +43,7 @@ function nodeDetail(n: AstNode): string {
     case "agent_step": return typeof c.goal === "string" ? c.goal : L("未设定目标");
     case "human_gate": return typeof c.reason === "string" ? c.reason : L("请人工确认");
     case "condition": return typeof c.expr === "string" ? c.expr : L("未设条件");
-    case "acceptance": return `${Array.isArray(c.criteria) ? c.criteria.length : 0} 条判定标准`;
+    case "acceptance": return `${Array.isArray(c.criteria) ? c.criteria.length : 0} ${L("条判定标准")}`;
     default: return "";
   }
 }

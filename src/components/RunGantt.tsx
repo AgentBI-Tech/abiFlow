@@ -29,7 +29,7 @@ function prettyJson(raw: string | null): string {
   try { return JSON.stringify(JSON.parse(raw), null, 2); } catch { return raw; }
 }
 function truncate(s: string, n = 2000): string {
-  return s.length > n ? s.slice(0, n) + "\n…（已截断）" : s;
+  return s.length > n ? s.slice(0, n) + "\n" + L("…（已截断）") : s;
 }
 
 type View = "seq" | "time";

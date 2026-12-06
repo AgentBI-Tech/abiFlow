@@ -52,7 +52,7 @@ function nodeDetail(n: AstNode): string {
     case "agent_step": return typeof c.goal === "string" ? c.goal : L("未设目标");
     case "human_gate": return typeof c.reason === "string" ? c.reason : L("请人工确认");
     case "condition": return typeof c.expr === "string" ? c.expr : L("未设条件");
-    case "acceptance": return `${Array.isArray(c.criteria) ? c.criteria.length : 0} 条判定`;
+    case "acceptance": return `${Array.isArray(c.criteria) ? c.criteria.length : 0} ${L("条判定")}`;
     default: return "";
   }
 }
@@ -162,7 +162,7 @@ const SCNode = ({ data, selected }: { data: Record<string, unknown>; selected?: 
 };
 const nodeTypes: NodeTypes = { sop: SCNode };
 
-export default function SopEditor({ sop, onSaved }: { sop: SopRow; onSaved?: () => void }) {
+export default function SopEditor({ sop, lang, onSaved }: { sop: SopRow; lang: "zh" | "en"; onSaved?: () => void }) {
   const [name, setName] = useState(sop.name);
   const [err, setErr] = useState("");
   const [saving, setSaving] = useState(false);
@@ -195,6 +195,18 @@ export default function SopEditor({ sop, onSaved }: { sop: SopRow; onSaved?: () 
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>(initialGraph.edges);
   // 拖动结束标 dirty（其余编辑在各 handler 显式标）。ReactFlow 的 onNodesChange 签名随版本变化，
   // 不包装它，改用专用回调 onNodeDragStop，避免版本耦合。
+
+  // 语言切换：节点 label/detail 是渲染期翻译后存进 state 的，切换时按当前 cfg 重算，
+  // 不动位置、cfg、选中态与 dirty（保留未保存编辑）。
+  useEffect(() => {
+    setNodes((nds) => nds.map((n) => {
+      const d = n.data as Record<string, unknown>;
+      const t = String(d.nodeType ?? "agent_step");
+      const ast: AstNode = { id: n.id, type: t, config: (d.cfg ?? {}) as Record<string, unknown> };
+      return { ...n, data: { ...d, label: typeLabel(t), detail: clip(nodeDetail(ast), 18) } };
+    }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lang]);
 
   // 切换 SOP 时重载
   useEffect(() => {

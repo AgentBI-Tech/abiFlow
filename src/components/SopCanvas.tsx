@@ -37,7 +37,7 @@ function nodeDetail(n: AstNode): string {
     case "condition": return typeof c.expr === "string" ? c.expr : L("未设条件");
     case "acceptance": {
       const k = Array.isArray(c.criteria) ? c.criteria.length : 0;
-      return `${k} 条判定标准`;
+      return `${k} ${L("条判定标准")}`;
     }
     default: return "";
   }
@@ -79,7 +79,7 @@ function gridLayout(nodes: AstNode[], edges: AstEdge[]) {
   return { pos, width, height };
 }
 
-export default function SopCanvas({ sop }: { sop: SopRow }) {
+export default function SopCanvas({ sop, lang }: { sop: SopRow; lang: "zh" | "en" }) {
   const [zoom, setZoom] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -103,7 +103,8 @@ export default function SopCanvas({ sop }: { sop: SopRow }) {
       .filter((e) => pos.has(e.from) && pos.has(e.to))
       .map((e) => ({ ...e, a: pos.get(e.from)!, b: pos.get(e.to)! }));
     return { nodes, edges, width, height };
-  }, [sop.definition]);
+    // lang 进依赖：翻译结果在 useMemo 里算，语言切换后必须重算，否则节点文字卡在旧语言。
+  }, [sop.definition, lang]);
 
   function fit() {
     if (!graph || !viewportRef.current) return;
