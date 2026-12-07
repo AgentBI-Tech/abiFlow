@@ -73,9 +73,11 @@ function layout(def: AstDef) {
 export default function SopLaneCanvas({
   sop,
   steps = [],
+  onSelectStep,
 }: {
   sop: SopRow;
   steps?: StepRow[];
+  onSelectStep?: (step: StepRow) => void;
 }) {
   const [selected, setSelected] = useState<string | null>(null);
   const lanes = LANES.map((l) => ({ ...l, label: L(l.label) }));
@@ -136,7 +138,10 @@ export default function SopLaneCanvas({
                           className={`lane-node ${lane.cls} ${selected === n.id ? "sel" : ""}`}
                           data-node-id={n.id}
                           style={border ? { borderColor: border } : undefined}
-                          onClick={() => setSelected(n.id)}>
+                          onClick={() => {
+                            setSelected(n.id);
+                            if (st && onSelectStep) onSelectStep(st);
+                          }}>
                           <span className="lane-node-type">{typeLabel(n.type)}</span>
                           <strong className="lane-node-id">{n.id}</strong>
                           <span className="lane-node-detail">{clip(nodeDetail(n), 18)}</span>

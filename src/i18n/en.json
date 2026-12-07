@@ -507,5 +507,15 @@
   "配置 / MCP": "Config / MCP",
   "条判定标准": "acceptance criteria",
   "条判定": "criteria",
-  "汇总上游并给出建议": "Summarize upstream and give suggestions"
+  "汇总上游并给出建议": "Summarize upstream and give suggestions",
+  "结果面板": "Result panel",
+  "点击任意步骤查看输出": "Select a step to view its output",
+  "步骤输出": "Step output",
+  "查看输入": "Show input",
+  "收起输入": "Hide input",
+  "复制": "Copy",
+  "已复制": "Copied",
+  "该步骤暂无输出": "No output for this step",
+  "跟随运行": "Follow running",
+  "暂停跟随": "Pause follow"
 }

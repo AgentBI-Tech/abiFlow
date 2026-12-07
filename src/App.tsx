@@ -18,6 +18,7 @@ import SopLaneCanvas from "./components/SopLaneCanvas";
 import SopEditor from "./components/SopEditor";
 import BoardPanel from "./components/BoardPanel";
 import RunGantt from "./components/RunGantt";
+import StepResultPanel from "./components/StepResultPanel";
 import abiLogo from "./assets/abilogo.svg";
 import {
   configGet,
@@ -114,6 +115,10 @@ export default function App() {
   const [pickerPos, setPickerPos] = useState<{ top: number; left: number } | null>(null);
   const pickerBtnRef = useRef<HTMLButtonElement | null>(null);
   const [contentFull, setContentFull] = useState(false);
+  // 运行时结果面板：展开偏好存 localStorage（默认展开）；手动点选步骤后暂停自动跟随。
+  const [resultPanelOpen, setResultPanelOpen] = useState(() => localStorage.getItem("abiflow.resultPanel") !== "0");
+  const [selectedStepId, setSelectedStepId] = useState("");
+  const [autoFollow, setAutoFollow] = useState(true);
   const [ganttDetail, setGanttDetail] = useState<RunDetail | null>(null);
   // 手动指定的 run（手动运行 / 点任务 / pill 下钻）；为空则展示日期范围内最新一条。
   const [targetRunId, setTargetRunId] = useState("");
@@ -248,7 +253,22 @@ export default function App() {
   }
 
   function openRun(run: RunRow) {
+    // 看板卡片是 run 级入口：打开 run 后恢复自动跟随，面板显示其最新 running 步。
+    setAutoFollow(true);
     focusRun(run.id);
+  }
+
+  function toggleResultPanel() {
+    setResultPanelOpen((v) => {
+      localStorage.setItem("abiflow.resultPanel", v ? "0" : "1");
+      return !v;
+    });
+  }
+
+  // 手动点选步骤：选中它并暂停自动跟随；点面板的「跟随运行」可恢复。
+  function selectStep(id: string) {
+    setSelectedStepId(id);
+    setAutoFollow(false);
   }
 
   // pill 下钻浮层：位置跟随被点的 pill，复用 SOP 下拉的浮层样式。
@@ -296,14 +316,23 @@ export default function App() {
     (!historyStatus || r.status === historyStatus));
   // 甘特/泳道视图：优先展示手动指定的 run，否则展示当前 SOP 在日期范围内最新的一条。
   const activeGanttId = targetRunId || (scopedRuns[0]?.id ?? "");
+  const selectedStep = ganttDetail?.steps.find((s) => s.id === selectedStepId) ?? null;
 
   useEffect(() => {
     activeRunIdRef.current = activeGanttId;
+    setSelectedStepId("");
     if (!activeGanttId) { setGanttDetail(null); return; }
     let alive = true;
     void runGet(activeGanttId).then((d) => { if (alive) setGanttDetail(d); }).catch(() => { if (alive) setGanttDetail(null); });
     return () => { alive = false; };
   }, [activeGanttId]);
+
+  // step:update → runGet 更新 ganttDetail 后，跟随模式下自动选中最新 running 步。
+  useEffect(() => {
+    if (!autoFollow || !ganttDetail) return;
+    const latest = [...ganttDetail.steps].reverse().find((s) => s.status === "running");
+    if (latest) setSelectedStepId(latest.id);
+  }, [ganttDetail, autoFollow]);
 
   return (
     <div className={`app-root${contentFull ? " content-full" : ""}`} data-app="abiflow">
@@ -351,7 +380,7 @@ export default function App() {
         </aside>
 
         {/* 右侧浅色内容区（随窗口缩放） */}
-        <main className="app-content">
+        <main className={`app-content${resultPanelOpen ? " with-result" : ""}`}>
           {err && <p className="err" data-testid="error">{err}</p>}
 
       {tab === "canvas" ? (
@@ -396,7 +425,8 @@ export default function App() {
                 return canvasMode === "edit"
                   ? <SopEditor sop={sop} lang={lang} onSaved={refresh} />
                   : canvasMode === "lane"
-                    ? <SopLaneCanvas sop={sop} steps={ganttDetail?.run.sopId === sop.id ? ganttDetail.steps : []} />
+                    ? <SopLaneCanvas sop={sop} steps={ganttDetail?.run.sopId === sop.id ? ganttDetail.steps : []}
+                        onSelectStep={(s) => selectStep(s.id)} />
                     : <SopCanvas sop={sop} lang={lang} />;
               })()
             ) : (
@@ -446,6 +476,12 @@ export default function App() {
                 <button className={`stat-pill failed${pillFilter === "failed" ? " on" : ""}`}
                   onClick={(e) => openPill(e, "failed")}>{L("失败")} <strong>{countFailed}</strong> {L("次")}</button>
               </div>
+              <button
+                className={`result-panel-toggle${resultPanelOpen ? " on" : ""}`}
+                data-testid="result-panel-toggle"
+                onClick={toggleResultPanel}
+                title={L("结果面板")}
+              >{L("结果面板")}</button>
               <button
                 className="fullscreen-toggle"
                 onClick={() => setContentFull((v) => !v)}
@@ -634,7 +670,9 @@ export default function App() {
                     <summary>{L("步骤明细（")}{ganttDetail.steps.length}）</summary>
                     <ol className="steps">
                       {ganttDetail.steps.map((s) => (
-                        <li key={s.id} data-testid="step-item">
+                        <li key={s.id} data-testid="step-item" data-step-id={s.id}
+                          className={`step-item${selectedStepId === s.id ? " sel" : ""}`}
+                          onClick={() => selectStep(s.id)}>
                           <strong>{s.nodeType}</strong> — {s.status}
                           {s.toolRef && <span className="ver"> · {s.toolRef}</span>}
                           {s.outputJson && <pre>{s.outputJson}</pre>}
@@ -706,7 +744,8 @@ export default function App() {
           {boardView === "lane" && (
             <section className="card" data-testid="board-lane">
               {activeSop
-                ? <SopLaneCanvas sop={activeSop} steps={ganttDetail && ganttDetail.run.sopId === activeSop.id ? ganttDetail.steps : []} />
+                ? <SopLaneCanvas sop={activeSop} steps={ganttDetail && ganttDetail.run.sopId === activeSop.id ? ganttDetail.steps : []}
+                    onSelectStep={(s) => selectStep(s.id)} />
                 : <p className="empty">{L("先选一条 SOP。")}</p>}
             </section>
           )}
@@ -826,6 +865,17 @@ export default function App() {
             <button onClick={() => setTab("user")}>{L("去登录 / 管理用户")}</button>
           </div>
         </div>
+      )}
+
+      {/* 运行时结果面板：常驻右侧，与左侧视图两栏并列。 */}
+      {resultPanelOpen && (
+        <StepResultPanel
+          step={selectedStep}
+          runId={activeGanttId}
+          autoFollow={autoFollow}
+          onToggleFollow={() => setAutoFollow((v) => !v)}
+          onClose={toggleResultPanel}
+        />
       )}
         </main>
       </div>

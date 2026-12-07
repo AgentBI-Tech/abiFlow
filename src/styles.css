@@ -331,6 +331,59 @@ label { font-size: 12px; color: var(--text-dim); @apply inline-flex flex-col; ga
 .app-content .card { box-shadow: var(--shadow); }
 .app-content button.tab.on { color: var(--brand-deep); }
 
+/* ---- 运行时结果面板（期 1）：右侧常驻两栏 ---- */
+.app-content.with-result {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 380px;
+  column-gap: 16px;
+  align-content: start;
+}
+.app-content.with-result > :not(.step-result-panel) { grid-column: 1; min-width: 0; }
+.step-result-panel {
+  grid-column: 2; position: sticky; top: 0; align-self: start;
+  display: flex; flex-direction: column; max-height: calc(100vh - 52px);
+  border: 1px solid var(--border); border-radius: 12px;
+  background: var(--surface); overflow: hidden;
+}
+.result-panel-toggle.on { color: var(--brand-deep); border-color: var(--brand); }
+.srp-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 12px; border-bottom: 1px solid var(--border);
+}
+.srp-head .row { gap: 6px; }
+.srp-head button { padding: 3px 8px !important; font-size: 11px !important; }
+.srp-head button.on { color: var(--brand-deep); border-color: var(--brand); }
+.srp-close { font-size: 16px !important; line-height: 1; }
+.srp-empty { padding: 18px 12px; color: var(--text-dim); font-size: 13px; }
+.srp-meta {
+  display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 12px;
+  font-size: 12px; border-bottom: 1px solid var(--border);
+}
+.srp-meta span { padding: 2px 7px; border-radius: 999px; background: var(--panel-2); }
+.srp-output, .srp-input { padding: 10px 12px; min-height: 0; }
+.srp-section-head {
+  display: flex; justify-content: space-between; align-items: center;
+  font-size: 12px; color: var(--text-dim); margin-bottom: 6px;
+}
+.srp-section-head button { padding: 2px 8px !important; font-size: 11px !important; }
+.step-result-panel pre {
+  margin: 0; overflow: auto; max-height: 46vh;
+  font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: break-word;
+  background: var(--panel-2); border-radius: 8px; padding: 8px;
+}
+.srp-input { border-top: 1px solid var(--border); }
+.srp-input > button { font-size: 11px !important; padding: 3px 8px !important; }
+.srp-input pre { margin-top: 6px; max-height: 24vh; }
+.steps-fold .step-item[data-step-id] { cursor: pointer; }
+.steps-fold .step-item.sel { outline: 1px solid var(--brand); border-radius: 6px; }
+
+@media (max-width: 1100px) {
+  .app-content.with-result { grid-template-columns: minmax(0, 1fr); }
+  .app-content.with-result > :not(.step-result-panel), .step-result-panel { grid-column: 1; }
+  .step-result-panel { position: static; max-height: none; }
+  .step-result-panel pre { max-height: 34vh; }
+}
+
 /* ============================================================
    设计感升级（2026-11-22 v2）—— 排版层级 / KPI 卡 / 表格 / 列表 / 导航
    通过覆盖现有 class 实现，组件 TSX 不动；浅色内容区内的 --text 等变量已局部覆盖。
