@@ -34,7 +34,13 @@ function truncate(s: string, n = 2000): string {
 
 type View = "seq" | "time";
 
-export default function RunGantt({ detail }: { detail: RunDetail }) {
+export default function RunGantt({
+  detail,
+  onSelectStep,
+}: {
+  detail: RunDetail;
+  onSelectStep?: (step: StepRow) => void;
+}) {
   const [selected, setSelected] = useState<string | null>(null);
   const [view, setView] = useState<View>("seq");
   const steps = [...detail.steps].sort((a, b) => a.seq - b.seq);
@@ -180,7 +186,7 @@ export default function RunGantt({ detail }: { detail: RunDetail }) {
                     style={{ left: `${p.left}%`, width: `${p.width}%` }}
                     data-bar-id={s.id}
                     title={`${clock(s.startedAt)} · ${pending ? L("待执行") : dur(d)} · ${s.status}`}
-                    onClick={() => setSelected(s.id)} />
+                    onClick={() => { setSelected(s.id); if (onSelectStep) onSelectStep(s); }} />
                 </div>
               </div>
             );

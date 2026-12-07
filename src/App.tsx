@@ -328,9 +328,13 @@ export default function App() {
   }, [activeGanttId]);
 
   // step:update → runGet 更新 ganttDetail 后，跟随模式下自动选中最新 running 步。
+  // 已完成的 run 没有 running 步，回退到最后一条有输出的步骤，避免面板空白。
   useEffect(() => {
     if (!autoFollow || !ganttDetail) return;
-    const latest = [...ganttDetail.steps].reverse().find((s) => s.status === "running");
+    const reversed = [...ganttDetail.steps].reverse();
+    const latest = reversed.find((s) => s.status === "running")
+      ?? reversed.find((s) => s.outputJson)
+      ?? reversed[0];
     if (latest) setSelectedStepId(latest.id);
   }, [ganttDetail, autoFollow]);
 
@@ -668,7 +672,7 @@ export default function App() {
                       </div>
                     );
                   })()}
-                  <RunGantt detail={ganttDetail} />
+                  <RunGantt detail={ganttDetail} onSelectStep={(s) => selectStep(s.id)} />
                   <details className="steps-fold">
                     <summary>{L("步骤明细（")}{ganttDetail.steps.length}）</summary>
                     <ol className="steps">
