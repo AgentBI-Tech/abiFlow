@@ -65,6 +65,8 @@ export default function UserPanel({
     setCurrent(cur);
     onUserChange(cur);
     setLoginPw("");
+    // 登录成功后收起登录表单：当前登录态区已有用户与登出按钮，别让人以为还没登录。
+    setOpen(false);
   });
 
   const doLogout = () => act("logout", async () => {

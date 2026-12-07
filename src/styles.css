@@ -332,13 +332,13 @@ label { font-size: 12px; color: var(--text-dim); @apply inline-flex flex-col; ga
 .app-content button.tab.on { color: var(--brand-deep); }
 
 /* ---- 运行时结果面板（期 1）：右侧常驻两栏 ---- */
-.app-content.with-result {
+.board-body.with-result {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 380px;
   column-gap: 16px;
-  align-content: start;
+  align-items: start;
 }
-.app-content.with-result > :not(.step-result-panel) { grid-column: 1; min-width: 0; }
+.board-body.with-result > .board-body-main { grid-column: 1; min-width: 0; }
 .step-result-panel {
   grid-column: 2; position: sticky; top: 0; align-self: start;
   display: flex; flex-direction: column; max-height: calc(100vh - 52px);
@@ -378,8 +378,8 @@ label { font-size: 12px; color: var(--text-dim); @apply inline-flex flex-col; ga
 .steps-fold .step-item.sel { outline: 1px solid var(--brand); border-radius: 6px; }
 
 @media (max-width: 1100px) {
-  .app-content.with-result { grid-template-columns: minmax(0, 1fr); }
-  .app-content.with-result > :not(.step-result-panel), .step-result-panel { grid-column: 1; }
+  .board-body.with-result { grid-template-columns: minmax(0, 1fr); }
+  .board-body.with-result > .board-body-main, .step-result-panel { grid-column: 1; }
   .step-result-panel { position: static; max-height: none; }
   .step-result-panel pre { max-height: 34vh; }
 }

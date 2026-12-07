@@ -380,7 +380,7 @@ export default function App() {
         </aside>
 
         {/* 右侧浅色内容区（随窗口缩放） */}
-        <main className={`app-content${resultPanelOpen ? " with-result" : ""}`}>
+        <main className="app-content">
           {err && <p className="err" data-testid="error">{err}</p>}
 
       {tab === "canvas" ? (
@@ -614,6 +614,9 @@ export default function App() {
             )}
           </section>
 
+          {/* 看板主体 + 结果面板共占下方区域；头部视图切换与 SOP 信息保持通栏。 */}
+          <div className={`board-body${resultPanelOpen ? " with-result" : ""}`}>
+            <div className="board-body-main">
           {boardView === "board" && (
             <BoardPanel runs={scopedRuns} onOpen={openRun} activeStatus={ganttDetail?.run.status ?? null} />
           )}
@@ -749,6 +752,17 @@ export default function App() {
                 : <p className="empty">{L("先选一条 SOP。")}</p>}
             </section>
           )}
+            </div>
+            {resultPanelOpen && (
+              <StepResultPanel
+                step={selectedStep}
+                runId={activeGanttId}
+                autoFollow={autoFollow}
+                onToggleFollow={() => setAutoFollow((v) => !v)}
+                onClose={toggleResultPanel}
+              />
+            )}
+          </div>
           </>
           )}
 
@@ -867,16 +881,6 @@ export default function App() {
         </div>
       )}
 
-      {/* 运行时结果面板：常驻右侧，与左侧视图两栏并列。 */}
-      {resultPanelOpen && (
-        <StepResultPanel
-          step={selectedStep}
-          runId={activeGanttId}
-          autoFollow={autoFollow}
-          onToggleFollow={() => setAutoFollow((v) => !v)}
-          onClose={toggleResultPanel}
-        />
-      )}
         </main>
       </div>
     </div>
