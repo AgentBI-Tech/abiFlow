@@ -1,6 +1,6 @@
 [package]
 name = "abi-flow"
-version = "0.1.0"
+version = "0.9.0"
 description = "abiFlow - human-AI collaboration desktop workbench for e-commerce operations"
 authors = ["abiFlow"]
 edition = "2021"
