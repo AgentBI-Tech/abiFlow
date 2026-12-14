@@ -29,6 +29,8 @@ export default function UserPanel({
   const [current, setCurrent] = useState<CurrentUser | null>(null);
   const [busy, setBusy] = useState("");
   const [open, setOpen] = useState(false);
+  // 登录后不直接展开用户明细：先给「已登录 + 用户权限管理」提示，点按钮才进管理页。
+  const [showManage, setShowManage] = useState(false);
   const [loginUser, setLoginUser] = useState("");
   const [loginPw, setLoginPw] = useState("");
   const [nu, setNu] = useState({ username: "", displayName: "", role: "content", password: "" });
@@ -65,14 +67,16 @@ export default function UserPanel({
     setCurrent(cur);
     onUserChange(cur);
     setLoginPw("");
-    // 登录成功后收起登录表单：当前登录态区已有用户与登出按钮，别让人以为还没登录。
+    // 登录成功后收起登录表单：先只显示「已登录 + 用户权限管理」提示，不展开明细。
     setOpen(false);
+    setShowManage(false);
   });
 
   const doLogout = () => act("logout", async () => {
     await userLogout();
     setCurrent(null);
     onUserChange(null);
+    setShowManage(false);
   });
 
   const doAdd = () => act("add", async () => {
@@ -99,19 +103,29 @@ export default function UserPanel({
       <div className="row">
         <strong>{L("用户与权限")}</strong>
         <span className="count">{users.length} {L("个本地用户")}</span>
-        {current && <span className="pill">{L("当前：")}{current.displayName}（{roleLabel(current.role)}）</span>}
+        {current && showManage && <span className="pill">{L("当前：")}{current.displayName}（{roleLabel(current.role)}）</span>}
       </div>
       <p className="sub-row">
         {L("角色决定可见数据面：内容角色看不到进价（cost 面），运营看不到财务面；资金/不可逆动作永远人工审核。")}
         {L("仅管理员可建/改/删用户。")}
       </p>
 
-      {/* 当前登录态 */}
+      {/* 当前登录态：登录后先只给提示 + 管理入口，点按钮才展开权限明细 */}
       <div className="row" data-current-user="1">
         {current ? (
           <>
-            <span className="pill">{current.displayName}（@{current.username}）</span>
-            <span className="pill">{roleLabel(current.role)}</span>
+            {showManage ? (
+              <>
+                <span className="pill">{current.displayName}（@{current.username}）</span>
+                <span className="pill">{roleLabel(current.role)}</span>
+                <button disabled={!!busy} onClick={() => setShowManage(false)}>{L("收起管理")}</button>
+              </>
+            ) : (
+              <span className="pill" data-user-login-notice="1">{current.displayName}{L("用户已登录")}</span>
+            )}
+            {!showManage && (
+              <button disabled={!!busy} onClick={() => setShowManage(true)} data-user-manage-btn="1">{L("用户权限管理")}</button>
+            )}
             <button disabled={!!busy} onClick={() => void doLogout()}>{L("登出")}</button>
           </>
         ) : (
@@ -122,7 +136,8 @@ export default function UserPanel({
         )}
       </div>
 
-      {/* 列表与管理操作始终可见；只有登录表单折叠。切走 tab 再回来不会因 open 重置而隐藏明细。 */}
+      {/* 明细区：未登录时保留登录入口与首个用户新建；登录后须点「用户权限管理」才展开。 */}
+      {(showManage || !current) && (
       <div className="stack" style={{ marginTop: 14 }}>
         {open && (
           <>
@@ -216,6 +231,7 @@ export default function UserPanel({
             </div>
           )}
       </div>
+      )}
     </div>
   );
 }

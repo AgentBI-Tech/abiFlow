@@ -517,5 +517,8 @@
   "已复制": "Copied",
   "该步骤暂无输出": "No output for this step",
   "跟随运行": "Follow running",
-  "暂停跟随": "Pause follow"
+  "暂停跟随": "Pause follow",
+  "用户已登录": " signed in",
+  "用户权限管理": "Manage users & permissions",
+  "收起管理": "Hide management"
 }
