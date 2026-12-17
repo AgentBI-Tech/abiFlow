@@ -2,6 +2,7 @@ use rusqlite::Connection;
 
 use crate::domain::cron::CronExpr;
 use crate::domain::event_bus::EventSource;
+use crate::domain::gateway;
 use crate::domain::executor::{self, ToolRunner};
 use crate::domain::llm::LlmProvider;
 use crate::infra::store;
@@ -50,7 +51,15 @@ fn trigger_from_events(
                 "payload": event.payload,
                 "occurred_at": event.occurred_at,
             });
-            match executor::start_run(conn, &sop.id, "build", "event", &input, tools, llm) {
+            match executor::start_run(
+                conn,
+                &sop.id,
+                gateway::current_mode().as_str(),
+                "event",
+                &input,
+                tools,
+                llm,
+            ) {
                 Ok(run_id) => started.push(run_id),
                 Err(e) => errors.push(format!("事件 {} → SOP {}: {}", event.event_type, sop.id, e)),
             }
@@ -74,30 +83,53 @@ pub fn tick(
     // 第二类触发：先消费事件（事件无 next_run_at，不走 schedules 表）。
     trigger_from_events(conn, events, tools, llm, &mut started, &mut errors)?;
 
-    // 第一类触发：cron / interval due。
+    // 第一类触发：interval / cron / once due（date 仅记日期，永不到期）。
     let due = store::list_due_schedules(conn, now)?;
     for due_item in due {
         let sop_id = &due_item.sop_id;
-        // 先算下次触发时间（cron 模式按日历对齐，不是 now+间隔）；即使触发失败也照常推进。
-        let next = match next_run_at(due_item.interval_secs, due_item.cron_expr.as_deref(), now) {
-            Ok(n) => n,
-            Err(e) => {
-                errors.push(format!("{}: cron 表达式非法：{}", sop_id, e));
-                continue;
+        if due_item.mode == "date" {
+            continue;
+        }
+        // 一次性定时触发后整行删除，不计算下次时间；其余模式按日历对齐或 now+间隔推进。
+        let is_once = due_item.mode == "once";
+        let next = if is_once {
+            now
+        } else {
+            match next_run_at(due_item.interval_secs, due_item.cron_expr.as_deref(), now) {
+                Ok(n) => n,
+                Err(e) => {
+                    errors.push(format!("{}: cron 表达式非法：{}", sop_id, e));
+                    continue;
+                }
             }
         };
         // 占位标记：本次 tick 期间该项不再被选中。
         store::mark_schedule(conn, sop_id, next, now, "running")?;
         match executor::start_run(
-            conn, sop_id, "build", "scheduler", &serde_json::json!({}), tools, llm,
+            conn,
+            sop_id,
+            gateway::current_mode().as_str(),
+            "scheduler",
+            &serde_json::json!({}),
+            tools,
+            llm,
         ) {
             Ok(run_id) => {
                 started.push(run_id);
-                store::mark_schedule(conn, sop_id, next, now, "idle")?;
+                if is_once {
+                    store::remove_schedule(conn, sop_id)?;
+                } else {
+                    store::mark_schedule(conn, sop_id, next, now, "idle")?;
+                }
             }
             Err(e) => {
                 errors.push(format!("{}: {}", sop_id, e));
-                store::mark_schedule(conn, sop_id, next, now, "error")?;
+                if is_once {
+                    // 用户拍板：一次性任务失败也清除，不重试。
+                    store::remove_schedule(conn, sop_id)?;
+                } else {
+                    store::mark_schedule(conn, sop_id, next, now, "error")?;
+                }
             }
         }
     }
@@ -111,6 +143,7 @@ mod tests {
     use crate::domain::executor::DemoTools;
     use crate::domain::llm::MockProvider;
     use crate::infra::db;
+    use crate::infra::store;
     use crate::models::SopUpsertPayload;
 
     #[test]
@@ -167,6 +200,51 @@ mod tests {
         assert!(r.errors[0].contains("cron 表达式非法"), "错误信息应点明 cron");
     }
 
+    #[test]
+    fn once_schedule_fires_then_row_is_removed() {
+        let c = db::open_in_memory().unwrap();
+        executor::demo_install(&c).unwrap();
+        let sop_id = "sop-demo-daily-anomaly";
+        store::upsert_once_schedule(&c, sop_id, 1).unwrap();
+        let src = InMemoryEventSource::new();
+        let r = tick(&c, &src, &DemoTools, &MockProvider).unwrap();
+        assert_eq!(r.started.len(), 1, "一次性调度到期应触发一次");
+        let n: i64 = c
+            .query_row("SELECT COUNT(*) FROM schedules WHERE sop_id=?1", rusqlite::params![sop_id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0, "触发后应删除调度行");
+        let r2 = tick(&c, &src, &DemoTools, &MockProvider).unwrap();
+        assert!(r2.started.is_empty(), "删除后不应重复触发");
+    }
+
+    #[test]
+    fn date_only_schedule_never_fires_and_is_visible_in_dashboard() {
+        let c = db::open_in_memory().unwrap();
+        executor::demo_install(&c).unwrap();
+        let sop_id = "sop-demo-daily-anomaly";
+        store::upsert_date_schedule(&c, sop_id, "2026-12-24").unwrap();
+        let src = InMemoryEventSource::new();
+        let r = tick(&c, &src, &DemoTools, &MockProvider).unwrap();
+        assert!(r.started.is_empty(), "仅记日期模式不应自动执行");
+        let dash = store::dashboard(&c).unwrap();
+        let s = dash.schedules.iter().find(|x| x.sop_id == sop_id).unwrap();
+        assert_eq!(s.mode, "date");
+        assert_eq!(s.record_date.as_deref(), Some("2026-12-24"));
+        assert!(s.run_at.is_none(), "date 模式没有触发时刻");
+    }
+
+    #[test]
+    fn cron_upsert_marks_mode_cron() {
+        let c = db::open_in_memory().unwrap();
+        executor::demo_install(&c).unwrap();
+        let sop_id = "sop-demo-daily-anomaly";
+        store::upsert_cron_schedule(&c, sop_id, "0 9 * * *", 1893456000).unwrap();
+        let mode: String = c
+            .query_row("SELECT mode FROM schedules WHERE sop_id=?1", rusqlite::params![sop_id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, "cron", "cron 行应标 mode=cron，避免界面误显示为固定间隔");
+    }
+
     // ---- 事件触发 ----
 
     #[test]
@@ -209,6 +287,7 @@ mod tests {
                 ]
             }),
             expect_version: None,
+            description: None,
         }).unwrap();
         store::set_sop_enabled(&c, sop_id, true).unwrap();
 
@@ -264,6 +343,7 @@ mod tests {
                 ]
             }),
             expect_version: None,
+            description: None,
         }).unwrap();
         store::set_sop_enabled(&c, sop_id, true).unwrap();
 

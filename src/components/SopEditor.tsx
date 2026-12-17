@@ -21,19 +21,32 @@ import {
   type NodeTypes,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
+import { Pencil, Save, Trash2, Play, Bot, Wrench, UserCheck, ShieldCheck, GitBranch, Square } from "lucide-react";
 
 import { sopGet, sopUpsert, type SopRow, type SopVersionInfo } from "../lib/ipc";
+import ComboSelect, { type ComboOption } from "./ComboSelect";
 
 type AstNode = { id: string; type: string; config?: Record<string, unknown>; position?: { x: number; y: number } };
 type AstEdge = { from: string; to: string; when?: string };
 type AstDef = { version?: number; nodes: AstNode[]; edges: AstEdge[] };
 
-const TYPES = ["start", "agent_step", "mcp_tool", "human_gate", "condition", "acceptance", "end"] as const;
 const TYPE_LABEL: Record<string, string> = {
   start: "开始", agent_step: "Agent 步骤", mcp_tool: "工具调用",
   human_gate: "人工门", condition: "条件分支", acceptance: "验收门", end: "结束",
 };
+// 节点工具箱分组（左侧栏）：按用途归类，便于理解各节点角色。
+const NODE_GROUPS: { label: string; color: string; types: { type: string; icon: typeof Play }[] }[] = [
+  { label: "流程", color: "#0284c7", types: [{ type: "start", icon: Play }, { type: "end", icon: Square }] },
+  { label: "执行", color: "#7c3aed", types: [{ type: "agent_step", icon: Bot }, { type: "mcp_tool", icon: Wrench }] },
+  { label: "人工", color: "#d97706", types: [{ type: "human_gate", icon: UserCheck }, { type: "acceptance", icon: ShieldCheck }] },
+  { label: "逻辑", color: "#0d9488", types: [{ type: "condition", icon: GitBranch }] },
+];
 const typeLabel = (t: string) => L(TYPE_LABEL[t] ?? t);
+const RISK_LABEL: Record<string, string> = { low: "低风险", medium: "中风险", high: "高风险" };
+const OWNER_LABEL: Record<string, string> = { human: "全人工", agent: "全 Agent", hybrid: "人机协同" };
+const RISK_OPTIONS: ComboOption[] = Object.entries(RISK_LABEL).map(([value, label]) => ({ value, label }));
+const OWNER_OPTIONS: ComboOption[] = Object.entries(OWNER_LABEL).map(([value, label]) => ({ value, label }));
+const NODE_OWNER_OPTIONS: ComboOption[] = [{ value: "agent", label: "agent", translate: false }, { value: "human", label: "human", translate: false }];
 const TYPE_COLOR: Record<string, string> = {
   start: "#0284c7", agent_step: "#7c3aed", mcp_tool: "#2563eb",
   human_gate: "#d97706", condition: "#0d9488", acceptance: "#059669", end: "#475569",
@@ -164,6 +177,9 @@ const nodeTypes: NodeTypes = { sop: SCNode };
 
 export default function SopEditor({ sop, lang, onSaved }: { sop: SopRow; lang: "zh" | "en"; onSaved?: () => void }) {
   const [name, setName] = useState(sop.name);
+  const [desc, setDesc] = useState(sop.description ?? "");
+  const [risk, setRisk] = useState(sop.risk);
+  const [owner, setOwner] = useState(sop.ownerPolicy);
   const [err, setErr] = useState("");
   const [saving, setSaving] = useState(false);
   const [selNode, setSelNode] = useState<string | null>(null);
@@ -217,7 +233,7 @@ export default function SopEditor({ sop, lang, onSaved }: { sop: SopRow; lang: "
     }));
     setEdges(es);
     setSelNode(null); setSelEdge(null);
-    setName(sop.name); setErr(""); setDirty(false);
+    setName(sop.name); setDesc(sop.description ?? ""); setRisk(sop.risk); setOwner(sop.ownerPolicy); setErr(""); setDirty(false);
     // 版本历史（sop_get）：只读展示，可瞻仰"那次是哪版流程跑的"。
     void sopGet(sop.id).then((d) => setVersions(d.versions)).catch(() => setVersions([]));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -288,9 +304,10 @@ export default function SopEditor({ sop, lang, onSaved }: { sop: SopRow; lang: "
       await sopUpsert({
         id: sop.id,
         name: name.trim() || sop.name,
+        description: desc.trim(),
         triggerJson: sop.triggerJson,
-        risk: sop.risk,
-        ownerPolicy: sop.ownerPolicy,
+        risk,
+        ownerPolicy: owner,
         definition: def as unknown as Record<string, unknown>,
         expectVersion: sop.version,
       });
@@ -304,24 +321,45 @@ export default function SopEditor({ sop, lang, onSaved }: { sop: SopRow; lang: "
   }
 
   return (
-    <div className="stack" data-testid="sop-editor">
-      <div className="row actions" data-testid="editor-mode">
-        <span className="edit-mode-badge">{L("编辑中")}</span>
+    <div className="stack card" data-testid="sop-editor">
+      <div className="sop-editor-toolbar">
+        <span className="edit-mode-badge" data-testid="editor-mode"><Pencil size={14} /> {L("编辑中")}</span>
         {dirty && <span className="dirty-badge" data-testid="dirty-badge">{L("有未保存改动")}</span>}
+        <span className="toolbar-spacer" />
+        <button onClick={save} disabled={saving} className={dirty ? "save-dirty" : ""}><Save size={15} /> {saving ? L("保存中…") : L("保存 SOP")}</button>
       </div>
-      <div className="row actions">
-        <label className="row">{L("名称")} <input value={name} onChange={(e) => { setName(e.target.value); setDirty(true); }} /></label>
-        <button onClick={removeSelected} disabled={(!selNode && !selEdge) || saving}>{L("删除选中")}</button>
-        <button onClick={save} disabled={saving} className={dirty ? "save-dirty" : ""}>{saving ? L("保存中…") : L("保存 SOP")}</button>
-      </div>
-      <div className="row actions" data-testid="add-node-bar">
-        <span className="sub-row">{L("添加节点：")}</span>
-        {TYPES.filter((t) => t !== "start" && t !== "end").map((t) => (
-          <button key={t} onClick={() => addNode(t)}>+{typeLabel(t)}</button>
-        ))}
+      <div className="sop-editor-fields">
+        <label className="stack">{L("名称")}<input value={name} onChange={(e) => { setName(e.target.value); setDirty(true); }} /></label>
+        <label className="stack">{L("说明")}<input value={desc} onChange={(e) => { setDesc(e.target.value); setDirty(true); }} placeholder={L("这个 SOP 能做什么")} /></label>
+        <label className="stack">{L("风险")}
+          <ComboSelect options={RISK_OPTIONS} value={risk} testId="sop-editor-risk"
+            onChange={(v) => { setRisk(v); setDirty(true); }} triggerClassName="combo-trigger form" menuWidth={160} />
+        </label>
+        <label className="stack">{L("归属策略")}
+          <ComboSelect options={OWNER_OPTIONS} value={owner} testId="sop-editor-owner"
+            onChange={(v) => { setOwner(v); setDirty(true); }} triggerClassName="combo-trigger form" menuWidth={180} />
+        </label>
       </div>
       {err && <p className="err" data-testid="editor-error">{err}</p>}
       <div className="sop-editor-body">
+        <aside className="sop-node-toolbox" data-testid="node-toolbox">
+          <h3>{L("节点工具箱")}</h3>
+          <p className="sub-row">{L("点击添加节点，拖端点连线。")}</p>
+          {NODE_GROUPS.map((g) => (
+            <div className="node-group" key={g.label}>
+              <div className="node-group-label" style={{ color: g.color }}>{L(g.label)}</div>
+              <div className="node-group-items">
+                {g.types.map((t) => {
+                  const Icon = t.icon;
+                  return <button key={t.type} onClick={() => addNode(t.type)} style={{ borderColor: g.color, color: g.color }}><Icon size={14} strokeWidth={2} />{typeLabel(t.type)}</button>;
+                })}
+              </div>
+            </div>
+          ))}
+          <div className="node-group toolbox-delete">
+            <button className="danger" onClick={removeSelected} disabled={(!selNode && !selEdge) || saving}><Trash2 size={15} /> {L("删除选中")}</button>
+          </div>
+        </aside>
         <div className="sop-editor-canvas">
           <ReactFlow
             proOptions={{ hideAttribution: true }}
@@ -370,10 +408,6 @@ export default function SopEditor({ sop, lang, onSaved }: { sop: SopRow; lang: "
           )}
         </div>
       </div>
-      <details>
-        <summary>{L("预览 definition（AST JSON）")}</summary>
-        <pre data-testid="ast-preview">{JSON.stringify(flowToAst(nodes, edges, initial.version ?? 1), null, 2)}</pre>
-      </details>
       <details data-testid="sop-versions">
         <summary>{L("版本历史（")}{versions.length} {L("次运行快照）")}</summary>
         {versions.length === 0 ? (
@@ -416,9 +450,8 @@ function NodeConfigEditor({ node, onPatch }: { node: Node; onPatch: (p: Record<s
     case "agent_step":
       return <div className="stack">{str("goal", L("任务目标"))}
         <label className="stack">owner
-          <select value={String(cfg.owner ?? "agent")} onChange={(e) => onPatch({ owner: e.target.value })}>
-            <option value="agent">agent</option><option value="human">human</option>
-          </select></label></div>;
+          <ComboSelect options={NODE_OWNER_OPTIONS} value={String(cfg.owner ?? "agent")} testId="node-owner"
+            onChange={(v) => onPatch({ owner: v })} triggerClassName="combo-trigger form" menuWidth={140} /></label></div>;
     case "human_gate":
       return <div className="stack">{str("reason", L("原因标识"))}{str("prompt", L("给人工看的提示"))}</div>;
     case "condition":

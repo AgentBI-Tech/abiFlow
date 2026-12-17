@@ -216,6 +216,7 @@ mod tests {
             owner_policy: "hybrid".into(),
             definition: new_def,
             expect_version: None,
+            description: None,
         };
         let (new_id, _) = store::upsert_sop(&c, &upsert).unwrap();
         let new_sop = store::get_sop(&c, &new_id).unwrap();

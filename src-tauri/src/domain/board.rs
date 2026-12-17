@@ -121,7 +121,7 @@ mod tests {
         SopRow {
             id: id.into(), name: name.into(), version: 1, trigger_json: "{}".into(),
             risk: risk.into(), owner_policy: "hybrid".into(), enabled: true,
-            created_at: 0, updated_at: 0, definition: "{}".into(),
+            created_at: 0, updated_at: 0, definition: "{}".into(), description: String::new(),
         }
     }
 

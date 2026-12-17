@@ -19,7 +19,7 @@ fn run_id_for_step(conn: &Connection, step_id: &str) -> String {
 
 pub fn get_sop(conn: &Connection, id: &str) -> AppResult<SopRow> {
     conn.query_row(
-        "SELECT id,name,version,trigger_json,risk,owner_policy,enabled,created_at,updated_at,definition \
+        "SELECT id,name,version,trigger_json,risk,owner_policy,enabled,created_at,updated_at,definition,description \
          FROM sops WHERE id=?1",
         params![id],
         |r| Ok(SopRow {
@@ -33,6 +33,7 @@ pub fn get_sop(conn: &Connection, id: &str) -> AppResult<SopRow> {
             created_at: r.get(7)?,
             updated_at: r.get(8)?,
             definition: r.get(9)?,
+            description: r.get::<_, Option<String>>(10)?.unwrap_or_default(),
         }),
     )
     .optional()
@@ -60,10 +61,10 @@ pub fn sop_versions(conn: &Connection, id: &str) -> AppResult<Vec<(i32, String, 
 
 pub fn list_sops(conn: &Connection, enabled_only: bool) -> AppResult<Vec<SopRow>> {
     let sql = if enabled_only {
-        "SELECT id,name,version,trigger_json,risk,owner_policy,enabled,created_at,updated_at,definition \
+        "SELECT id,name,version,trigger_json,risk,owner_policy,enabled,created_at,updated_at,definition,description \
          FROM sops WHERE enabled=1 ORDER BY updated_at DESC"
     } else {
-        "SELECT id,name,version,trigger_json,risk,owner_policy,enabled,created_at,updated_at,definition \
+        "SELECT id,name,version,trigger_json,risk,owner_policy,enabled,created_at,updated_at,definition,description \
          FROM sops ORDER BY updated_at DESC"
     };
     let mut stmt = conn.prepare(sql).map_err(|e| AppError::Db(e.to_string()))?;
@@ -80,6 +81,7 @@ pub fn list_sops(conn: &Connection, enabled_only: bool) -> AppResult<Vec<SopRow>
                 created_at: r.get(7)?,
                 updated_at: r.get(8)?,
                 definition: r.get(9)?,
+                description: r.get::<_, Option<String>>(10)?.unwrap_or_default(),
             })
         })
         .map_err(|e| AppError::Db(e.to_string()))?;
@@ -91,6 +93,7 @@ pub fn list_sops(conn: &Connection, enabled_only: bool) -> AppResult<Vec<SopRow>
 pub fn upsert_sop(conn: &Connection, p: &SopUpsertPayload) -> AppResult<(String, i32)> {
     let def_json = serde_json::to_string(&p.definition)
         .map_err(|e| AppError::InvalidInput(format!("definition 无法序列化：{}", e)))?;
+    let description = p.description.as_deref().unwrap_or("");
     let now = now_secs();
 
     if let Some(id) = &p.id {
@@ -108,10 +111,10 @@ pub fn upsert_sop(conn: &Connection, p: &SopUpsertPayload) -> AppResult<(String,
                 let new_version = v + 1;
                 conn.execute(
                     "UPDATE sops SET name=?2, version=?3, trigger_json=?4, risk=?5, \
-                     owner_policy=?6, definition=?7, updated_at=?8 WHERE id=?1",
+                     owner_policy=?6, definition=?7, updated_at=?8, description=?9 WHERE id=?1",
                     params![
                         id, p.name, new_version, p.trigger_json, p.risk, p.owner_policy,
-                        def_json, now
+                        def_json, now, description
                     ],
                 )
                 .map_err(|e| AppError::Db(e.to_string()))?;
@@ -121,10 +124,10 @@ pub fn upsert_sop(conn: &Connection, p: &SopUpsertPayload) -> AppResult<(String,
                 // 指定 id 但不存在：当作新建，版本从 1 起。
                 let version = 1;
                 conn.execute(
-                    "INSERT INTO sops(id,name,version,trigger_json,risk,owner_policy,enabled,created_at,updated_at,definition) \
-                     VALUES(?1,?2,?3,?4,?5,?6,1,?7,?7,?8)",
+                    "INSERT INTO sops(id,name,version,trigger_json,risk,owner_policy,enabled,created_at,updated_at,definition,description) \
+                     VALUES(?1,?2,?3,?4,?5,?6,1,?7,?7,?8,?9)",
                     params![
-                        id, p.name, version, p.trigger_json, p.risk, p.owner_policy, now, def_json
+                        id, p.name, version, p.trigger_json, p.risk, p.owner_policy, now, def_json, description
                     ],
                 )
                 .map_err(|e| AppError::Db(e.to_string()))?;
@@ -135,10 +138,10 @@ pub fn upsert_sop(conn: &Connection, p: &SopUpsertPayload) -> AppResult<(String,
         let id = new_id("sop");
         let version = 1;
         conn.execute(
-            "INSERT INTO sops(id,name,version,trigger_json,risk,owner_policy,enabled,created_at,updated_at,definition) \
-             VALUES(?1,?2,?3,?4,?5,?6,1,?7,?7,?8)",
+            "INSERT INTO sops(id,name,version,trigger_json,risk,owner_policy,enabled,created_at,updated_at,definition,description) \
+             VALUES(?1,?2,?3,?4,?5,?6,1,?7,?7,?8,?9)",
             params![
-                id, p.name, version, p.trigger_json, p.risk, p.owner_policy, now, def_json
+                id, p.name, version, p.trigger_json, p.risk, p.owner_policy, now, def_json, description
             ],
         )
         .map_err(|e| AppError::Db(e.to_string()))?;
@@ -696,9 +699,9 @@ fn list_gates_for_run(conn: &Connection, run_id: &str) -> AppResult<Vec<GateRow>
 
 pub fn upsert_schedule(conn: &Connection, sop_id: &str, interval_secs: i64) -> AppResult<()> {
     conn.execute(
-        "INSERT INTO schedules(sop_id,next_run_at,last_run_at,status,updated_at,interval_secs,cron_expr) \
-         VALUES(?1,?2,NULL,'idle',?2,?3,NULL) \
-         ON CONFLICT(sop_id) DO UPDATE SET next_run_at=?2, interval_secs=?3, cron_expr=NULL, updated_at=?2, status='idle'",
+        "INSERT INTO schedules(sop_id,next_run_at,last_run_at,status,updated_at,interval_secs,cron_expr,mode,record_date) \
+         VALUES(?1,?2,NULL,'idle',?2,?3,NULL,'interval',NULL) \
+         ON CONFLICT(sop_id) DO UPDATE SET next_run_at=?2, interval_secs=?3, cron_expr=NULL, mode='interval', record_date=NULL, updated_at=?2, status='idle'",
         params![sop_id, now_secs() + interval_secs, interval_secs],
     )
     .map_err(|e| AppError::Db(e.to_string()))?;
@@ -713,10 +716,34 @@ pub fn upsert_cron_schedule(
     next_run_at: i64,
 ) -> AppResult<()> {
     conn.execute(
-        "INSERT INTO schedules(sop_id,next_run_at,last_run_at,status,updated_at,interval_secs,cron_expr) \
-         VALUES(?1,?2,NULL,'idle',?2,0,?3) \
-         ON CONFLICT(sop_id) DO UPDATE SET next_run_at=?2, cron_expr=?3, interval_secs=0, updated_at=?2, status='idle'",
+        "INSERT INTO schedules(sop_id,next_run_at,last_run_at,status,updated_at,interval_secs,cron_expr,mode,record_date) \
+         VALUES(?1,?2,NULL,'idle',?2,0,?3,'cron',NULL) \
+         ON CONFLICT(sop_id) DO UPDATE SET next_run_at=?2, cron_expr=?3, interval_secs=0, mode='cron', record_date=NULL, updated_at=?2, status='idle'",
         params![sop_id, next_run_at, cron_expr],
+    )
+    .map_err(|e| AppError::Db(e.to_string()))?;
+    Ok(())
+}
+
+/// 一次性定时：触发时刻存 next_run_at，mode=once；tick 触发后直接删行。
+pub fn upsert_once_schedule(conn: &Connection, sop_id: &str, run_at: i64) -> AppResult<()> {
+    conn.execute(
+        "INSERT INTO schedules(sop_id,next_run_at,last_run_at,status,updated_at,interval_secs,cron_expr,mode,record_date) \
+         VALUES(?1,?2,NULL,'idle',?3,0,NULL,'once',NULL) \
+         ON CONFLICT(sop_id) DO UPDATE SET next_run_at=?2, cron_expr=NULL, interval_secs=0, mode='once', record_date=NULL, updated_at=?3, status='idle'",
+        params![sop_id, run_at, now_secs()],
+    )
+    .map_err(|e| AppError::Db(e.to_string()))?;
+    Ok(())
+}
+
+/// 仅记日期：next_run_at 为 NULL（永不到期），mode=date，记录 yyyy-mm-dd。
+pub fn upsert_date_schedule(conn: &Connection, sop_id: &str, record_date: &str) -> AppResult<()> {
+    conn.execute(
+        "INSERT INTO schedules(sop_id,next_run_at,last_run_at,status,updated_at,interval_secs,cron_expr,mode,record_date) \
+         VALUES(?1,NULL,NULL,'idle',?2,0,NULL,'date',?3) \
+         ON CONFLICT(sop_id) DO UPDATE SET next_run_at=NULL, cron_expr=NULL, interval_secs=0, mode='date', record_date=?3, updated_at=?2, status='idle'",
+        params![sop_id, now_secs(), record_date],
     )
     .map_err(|e| AppError::Db(e.to_string()))?;
     Ok(())
@@ -729,11 +756,11 @@ pub fn remove_schedule(conn: &Connection, sop_id: &str) -> AppResult<()> {
 }
 
 pub fn list_due_schedules(conn: &Connection, now: i64) -> AppResult<Vec<DueSchedule>> {
-    // 返回到期项（含 cron_expr）；next_run_at <= now 且未在跑。
+    // 返回到期项（含 mode/cron_expr）；next_run_at <= now 且未在跑，仅记日期模式永不到期。
     let mut stmt = conn
         .prepare(
-            "SELECT sop_id, interval_secs, cron_expr FROM schedules \
-             WHERE next_run_at IS NOT NULL AND next_run_at<=?1 AND status!='running' \
+            "SELECT sop_id, interval_secs, cron_expr, mode FROM schedules \
+             WHERE next_run_at IS NOT NULL AND next_run_at<=?1 AND mode!='date' AND status!='running' \
              ORDER BY next_run_at",
         )
         .map_err(|e| AppError::Db(e.to_string()))?;
@@ -743,6 +770,7 @@ pub fn list_due_schedules(conn: &Connection, now: i64) -> AppResult<Vec<DueSched
                 sop_id: r.get(0)?,
                 interval_secs: r.get(1)?,
                 cron_expr: r.get(2)?,
+                mode: r.get(3)?,
             })
         })
         .map_err(|e| AppError::Db(e.to_string()))?;
@@ -769,7 +797,7 @@ pub fn dashboard(conn: &Connection) -> AppResult<DashboardData> {
     let schedules = {
         let mut stmt = conn
             .prepare(
-                "SELECT sc.sop_id, s.name, sc.next_run_at, sc.last_run_at, sc.status, sc.interval_secs, sc.cron_expr \
+                "SELECT sc.sop_id, s.name, sc.next_run_at, sc.last_run_at, sc.status, sc.interval_secs, sc.cron_expr, sc.mode, sc.record_date \
                  FROM schedules sc JOIN sops s ON s.id=sc.sop_id ORDER BY sc.next_run_at",
             )
             .map_err(|e| AppError::Db(e.to_string()))?;
@@ -783,6 +811,10 @@ pub fn dashboard(conn: &Connection) -> AppResult<DashboardData> {
                     status: r.get(4)?,
                     interval_secs: r.get(5)?,
                     cron_expr: r.get(6)?,
+                    mode: r.get(7)?,
+                    // once 模式的触发时刻复用 next_run_at 列
+                    run_at: r.get(2)?,
+                    record_date: r.get(8)?,
                 })
             })
             .map_err(|e| AppError::Db(e.to_string()))?;
@@ -843,8 +875,8 @@ pub fn gate_state_for_step(conn: &Connection, step_id: &str) -> AppResult<GateSt
 use crate::domain::board;
 use crate::domain::gateway::{Decision, Mode, ToolGrant, ToolSpec};
 
-/// 从 tools 表构造 ToolSpec；plane/requires_approval/irreversible 从 scope_json 解析，
-/// 缺省 plane=public、其余 false。无需改 schema。
+/// 从 tools 表构造 ToolSpec；plane/requires_approval/irreversible/read_only 从 scope_json 解析，
+/// 缺省 plane=public、其余 false（read_only 缺省 false = 严格口径）。无需改 schema。
 pub fn tool_spec(conn: &Connection, tool_id: &str) -> AppResult<ToolSpec> {
     let (risk, scope): (String, String) = conn
         .query_row(
@@ -867,6 +899,7 @@ pub fn tool_spec(conn: &Connection, tool_id: &str) -> AppResult<ToolSpec> {
         plane: get_str("plane", "public"),
         requires_approval: get_bool("requires_approval"),
         irreversible: get_bool("irreversible"),
+        read_only: get_bool("read_only"),
     })
 }
 
@@ -952,15 +985,63 @@ pub fn tool_visible(
 }
 
 /// 工具完整元数据（供 tool_list 展示真实 title/server）。
-pub fn tool_meta(conn: &Connection, tool_id: &str) -> AppResult<(String, String)> {
+pub fn tool_meta(conn: &Connection, tool_id: &str) -> AppResult<(String, String, String)> {
     conn.query_row(
-        "SELECT title,server FROM tools WHERE id=?1",
+        "SELECT title,server,description FROM tools WHERE id=?1",
         params![tool_id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, Option<String>>(2)?.unwrap_or_default())),
     )
     .optional()
     .map_err(|e| AppError::Db(e.to_string()))?
     .ok_or_else(|| AppError::NotFound(format!("工具 {}", tool_id)))
+}
+
+/// 读回工具完整定义（id/title/risk/server/command/scope/enabled/description），供编辑回填。
+pub fn tool_detail(conn: &Connection, tool_id: &str) -> AppResult<crate::models::ToolDetail> {
+    let (title, risk, server, command, scope, enabled, description): (
+        String, String, String, String, String, i64, Option<String>,
+    ) = conn.query_row(
+        "SELECT title,risk,server,command,scope_json,enabled,description FROM tools WHERE id=?1",
+        params![tool_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get::<_, Option<String>>(6)?)),
+    )
+    .optional()
+    .map_err(|e| AppError::Db(e.to_string()))?
+    .ok_or_else(|| AppError::NotFound(format!("工具 {}", tool_id)))?;
+    let scope_value: serde_json::Value =
+        serde_json::from_str(&scope).unwrap_or_else(|_| serde_json::json!({}));
+    Ok(crate::models::ToolDetail {
+        id: tool_id.to_string(),
+        title,
+        risk,
+        server,
+        command,
+        scope: scope_value,
+        enabled: enabled != 0,
+        description: description.unwrap_or_default(),
+    })
+}
+
+/// 带人写说明的 upsert（tool_upsert 命令用；其余内部调用走 upsert_tool，description 留默认）。
+pub fn upsert_tool_with_description(
+    conn: &Connection,
+    id: &str,
+    server: &str,
+    command: &str,
+    title: &str,
+    risk: &str,
+    scope_json: &str,
+    enabled: bool,
+    description: &str,
+) -> AppResult<()> {
+    conn.execute(
+        "INSERT INTO tools(id,server,command,title,risk,scope_json,enabled,description) \
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8) \
+         ON CONFLICT(id) DO UPDATE SET server=?2,command=?3,title=?4,risk=?5,scope_json=?6,enabled=?7,description=?8",
+        params![id, server, command, title, risk, scope_json, enabled as i64, description],
+    )
+    .map_err(|e| AppError::Db(e.to_string()))?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1033,14 +1114,18 @@ mod grant_tests {
 
 use crate::models::CredentialRef;
 
-pub fn list_credentials(conn: &Connection) -> AppResult<Vec<CredentialRef>> {
+/// loaded_refs 是 keystore 当前持有值的 ref_id 集合（只含引用，不含值）；
+/// 仅用它标记每条引用是否已加载，不读取、不返回任何密钥值。
+pub fn list_credentials(conn: &Connection, loaded_refs: &HashSet<String>) -> AppResult<Vec<CredentialRef>> {
     let mut stmt = conn
         .prepare("SELECT ref_id,storage_key,provider,label FROM credentials ORDER BY ref_id")
         .map_err(|e| AppError::Db(e.to_string()))?;
     let rows = stmt
         .query_map([], |r| {
+            let ref_id: String = r.get(0)?;
             Ok(CredentialRef {
-                ref_id: r.get(0)?,
+                loaded: loaded_refs.contains(&ref_id),
+                ref_id,
                 storage_key: r.get(1)?,
                 provider: r.get(2)?,
                 label: r.get(3)?,
@@ -1088,10 +1173,24 @@ mod credential_tests {
         let cols: Vec<String> = stmt.query_map([], |r| r.get(1)).unwrap()
             .filter_map(|r| r.ok()).collect();
         assert!(!cols.iter().any(|x| x == "value" || x == "secret"));
-        let list = list_credentials(&c).unwrap();
+        let list = list_credentials(&c, &HashSet::new()).unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].ref_id, "ga4-key");
         assert_eq!(list[0].storage_key, "ga4-key"); // storage_key = ref_id，不含密钥值
+        assert!(!list[0].loaded, "内存 keystore 为空时引用应标记为未加载");
+    }
+
+    #[test]
+    fn list_credentials_marks_loaded_without_exposing_value() {
+        let c = db::open_in_memory().unwrap();
+        upsert_credential_ref(&c, "ga4-key", "ga4", None).unwrap();
+        upsert_credential_ref(&c, "shopify", "shopify", None).unwrap();
+        let loaded: HashSet<String> = ["ga4-key".to_string()].into_iter().collect();
+        let list = list_credentials(&c, &loaded).unwrap();
+        let ga4 = list.iter().find(|x| x.ref_id == "ga4-key").unwrap();
+        let shop = list.iter().find(|x| x.ref_id == "shopify").unwrap();
+        assert!(ga4.loaded, "keystore 持有的引用应标记为已加载");
+        assert!(!shop.loaded, "keystore 不持有的引用应标记为未加载");
     }
 }
 
@@ -1408,6 +1507,7 @@ mod tests {
         upsert_sop(conn, &SopUpsertPayload {
             id: Some(id.into()), name: id.into(), trigger_json: "{}".into(),
             risk: "low".into(), owner_policy: "hybrid".into(), definition: def, expect_version: None,
+            description: None,
         }).unwrap();
     }
 

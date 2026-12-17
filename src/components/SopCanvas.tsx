@@ -20,6 +20,11 @@ const TYPE_COLOR: Record<string, string> = {
   start: "#0284c7", agent_step: "#7c3aed", mcp_tool: "#2563eb",
   human_gate: "#d97706", condition: "#0d9488", acceptance: "#059669", end: "#475569",
 };
+// 节点明细面板的字段名（中文原文作为动态 L() 源串，进字典）。
+const FIELD_LABEL: Record<string, string> = {
+  tool: "工具 id", args: "参数", goal: "任务目标", owner: "归属",
+  reason: "原因标识", prompt: "人工提示", expr: "条件表达式", criteria: "判定标准",
+};
 
 const NODE_W = 188;
 const NODE_H = 74;
@@ -82,6 +87,7 @@ function gridLayout(nodes: AstNode[], edges: AstEdge[]) {
 export default function SopCanvas({ sop, lang }: { sop: SopRow; lang: "zh" | "en" }) {
   const [zoom, setZoom] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const [selNode, setSelNode] = useState<string | null>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const drag = useRef<{ sx: number; sy: number; ox: number; oy: number } | null>(null);
 
@@ -105,6 +111,9 @@ export default function SopCanvas({ sop, lang }: { sop: SopRow; lang: "zh" | "en
     return { nodes, edges, width, height };
     // lang 进依赖：翻译结果在 useMemo 里算，语言切换后必须重算，否则节点文字卡在旧语言。
   }, [sop.definition, lang]);
+
+  useEffect(() => { setSelNode(null); /* eslint-disable-next-line */ }, [sop.id]);
+  const selected = graph?.nodes.find((n) => n.id === selNode) ?? null;
 
   function fit() {
     if (!graph || !viewportRef.current) return;
@@ -134,7 +143,8 @@ export default function SopCanvas({ sop, lang }: { sop: SopRow; lang: "zh" | "en
         <h2>{L("SOP 画布 ·")} {sop.name}</h2>
         <span className="ver">v{sop.version} · {sop.id}</span>
       </div>
-      <p className="sub-row">{L("只读流程图：从「开始」按箭头走向，色条为节点类型，细字为 when 条件。默认全览，按住可拖动。")}</p>
+      <p className="sop-canvas-desc">{sop.description || L("暂无说明")}</p>
+      <p className="sub-row">{L("只读流程图：从「开始」按箭头走向，色条为节点类型，细字为 when 条件。默认全览，按住可拖动，点节点看明细。")}</p>
       {!graph || graph.nodes.length === 0 ? (
         <p className="empty">{L("SOP 定义无法解析为画布（definition 非法或为空）。")}</p>
       ) : (
@@ -148,67 +158,97 @@ export default function SopCanvas({ sop, lang }: { sop: SopRow; lang: "zh" | "en
             <span className="ver">{Math.round(zoom * 100)}%</span>
             <span className="ver">{L("节点")} {graph.nodes.length} {L("· 连线")} {graph.edges.length} {L("· 按住拖动")}</span>
           </div>
-          <div className="sop-canvas-viewport" ref={viewportRef}
-            onMouseDown={onMouseDown} onMouseMove={onMouseMove} onMouseUp={onMouseUp} onMouseLeave={onMouseUp}>
-            <div className="sop-canvas-stage" data-node-count={graph.nodes.length} data-edge-count={graph.edges.length}
-              style={{ width: graph.width, height: graph.height,
-                transform: `translate(${offset.x}px, ${offset.y}px) scale(${zoom})` }}>
-              <svg width={graph.width} height={graph.height} style={{ display: "block", overflow: "visible" }}>
-                <defs>
-                  <marker id="sop-arrow" viewBox="0 0 10 10" refX="9" refY="5"
-                    markerWidth={6} markerHeight={6} markerUnits="userSpaceOnUse"
-                    orient="auto-start-reverse">
-                    <path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b" />
-                  </marker>
-                </defs>
-                {graph.edges.map((e, i) => {
-                  let x1: number, y1: number, x2: number, y2: number, d: string;
-                  if (e.a.cy === e.b.cy) {
-                    // 同一行：从右边缘到左边缘（或反向蛇形）
-                    const right = e.a.cx < e.b.cx;
-                    x1 = right ? e.a.x + NODE_W : e.a.x;
-                    x2 = right ? e.b.x : e.b.x + NODE_W;
-                    y1 = e.a.cy; y2 = e.b.cy;
-                    d = `M ${x1} ${y1} L ${x2} ${y2}`;
-                  } else {
-                    // 跨行：从下边缘到上边缘，竖向贝塞尔
-                    x1 = e.a.cx; y1 = e.a.y + NODE_H;
-                    x2 = e.b.cx; y2 = e.b.y;
-                    const mid = (y1 + y2) / 2;
-                    d = `M ${x1} ${y1} C ${x1} ${mid}, ${x2} ${mid}, ${x2} ${y2}`;
-                  }
-                  return (
-                    <g key={`${e.from}-${e.to}-${i}`}>
-                      <path d={d} stroke="#64748b" strokeWidth={2.5} fill="none"
-                        markerEnd="url(#sop-arrow)" />
-                      {e.when && (
-                        <text x={(x1 + x2) / 2} y={(y1 + y2) / 2 - 6} textAnchor="middle"
-                          fontSize={11} fill="#94a3b8" fontFamily="ui-monospace, monospace">
-                          {e.when}
-                        </text>
+          <div className="sop-canvas-with-detail">
+            <div className="sop-canvas-viewport" ref={viewportRef}
+              onMouseDown={onMouseDown} onMouseMove={onMouseMove} onMouseUp={onMouseUp} onMouseLeave={onMouseUp}>
+              <div className="sop-canvas-stage" data-node-count={graph.nodes.length} data-edge-count={graph.edges.length}
+                style={{ width: graph.width, height: graph.height,
+                  transform: `translate(${offset.x}px, ${offset.y}px) scale(${zoom})` }}>
+                <svg width={graph.width} height={graph.height} style={{ display: "block", overflow: "visible" }}>
+                  <defs>
+                    <marker id="sop-arrow" viewBox="0 0 10 10" refX="9" refY="5"
+                      markerWidth={6} markerHeight={6} markerUnits="userSpaceOnUse"
+                      orient="auto-start-reverse">
+                      <path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b" />
+                    </marker>
+                  </defs>
+                  {graph.edges.map((e, i) => {
+                    let x1: number, y1: number, x2: number, y2: number, d: string;
+                    if (e.a.cy === e.b.cy) {
+                      const right = e.a.cx < e.b.cx;
+                      x1 = right ? e.a.x + NODE_W : e.a.x;
+                      x2 = right ? e.b.x : e.b.x + NODE_W;
+                      y1 = e.a.cy; y2 = e.b.cy;
+                      d = `M ${x1} ${y1} L ${x2} ${y2}`;
+                    } else {
+                      x1 = e.a.cx; y1 = e.a.y + NODE_H;
+                      x2 = e.b.cx; y2 = e.b.y;
+                      const mid = (y1 + y2) / 2;
+                      d = `M ${x1} ${y1} C ${x1} ${mid}, ${x2} ${mid}, ${x2} ${y2}`;
+                    }
+                    return (
+                      <g key={`${e.from}-${e.to}-${i}`}>
+                        <path d={d} stroke="#64748b" strokeWidth={2.5} fill="none"
+                          markerEnd="url(#sop-arrow)" />
+                        {e.when && (
+                          <text x={(x1 + x2) / 2} y={(y1 + y2) / 2 - 6} textAnchor="middle"
+                            fontSize={11} fill="#94a3b8" fontFamily="ui-monospace, monospace">
+                            {e.when}
+                          </text>
+                        )}
+                      </g>
+                    );
+                  })}
+                  {graph.nodes.map((n) => (
+                    <g key={n.id} data-node-id={n.id} className="sop-canvas-node"
+                      onClick={() => setSelNode(n.id)}>
+                      <rect x={n.x} y={n.y} width={NODE_W} height={NODE_H} rx="8"
+                        fill={selNode === n.id ? "#f0f9ff" : "#fff"} stroke={n.color}
+                        strokeWidth={selNode === n.id ? 3.5 : 2} />
+                      <path d={`M ${n.x} ${n.y + 22} L ${n.x} ${n.y + 8} Q ${n.x} ${n.y} ${n.x + 8} ${n.y} L ${n.x + NODE_W - 8} ${n.y} Q ${n.x + NODE_W} ${n.y} ${n.x + NODE_W} ${n.y + 8} L ${n.x + NODE_W} ${n.y + 22} Z`}
+                        fill={n.color} />
+                      <text x={n.x + 8} y={n.y + 16} fontSize={12}
+                        fill="#fff" fontWeight="600">{n.label}</text>
+                      <text x={n.x + 8} y={n.y + 40} fontSize={12}
+                        fill="#1e293b" fontFamily="ui-monospace, monospace" fontWeight="600">{n.id}</text>
+                      {n.detail && (
+                        <text x={n.x + 8} y={n.y + 60} fontSize={11}
+                          fill="#64748b" fontFamily="ui-monospace, monospace">{n.detail}</text>
                       )}
                     </g>
-                  );
-                })}
-                {graph.nodes.map((n) => (
-                  <g key={n.id} data-node-id={n.id}>
-                    <rect x={n.x} y={n.y} width={NODE_W} height={NODE_H} rx="8"
-                      fill="#fff" stroke={n.color} strokeWidth={2} />
-                    {/* 色条：rect 从 y 到 y+22，顶部两角随方框圆角；不用 stroke 中心线（会偏下） */}
-                    <path d={`M ${n.x} ${n.y + 22} L ${n.x} ${n.y + 8} Q ${n.x} ${n.y} ${n.x + 8} ${n.y} L ${n.x + NODE_W - 8} ${n.y} Q ${n.x + NODE_W} ${n.y} ${n.x + NODE_W} ${n.y + 8} L ${n.x + NODE_W} ${n.y + 22} Z`}
-                      fill={n.color} />
-                    <text x={n.x + 8} y={n.y + 16} fontSize={12}
-                      fill="#fff" fontWeight="600">{n.label}</text>
-                    <text x={n.x + 8} y={n.y + 40} fontSize={12}
-                      fill="#1e293b" fontFamily="ui-monospace, monospace" fontWeight="600">{n.id}</text>
-                    {n.detail && (
-                      <text x={n.x + 8} y={n.y + 60} fontSize={11}
-                        fill="#64748b" fontFamily="ui-monospace, monospace">{n.detail}</text>
-                    )}
-                  </g>
-                ))}
-              </svg>
+                  ))}
+                </svg>
+              </div>
             </div>
+            <aside className="sop-node-detail-panel" data-testid="sop-node-detail">
+              <h3>{L("节点说明")}</h3>
+              {selected ? (
+                <>
+                  <div className="sop-detail-head">
+                    <strong>{selected.label}</strong>
+                    <code>{selected.id}</code>
+                  </div>
+                  {Object.entries(selected.config ?? {}).length === 0
+                    ? <p className="sub-row">{L("该节点无需额外配置。")}</p>
+                    : Object.entries(selected.config ?? {}).map(([k, v]) => (
+                      <div className="sop-detail-field" key={k}>
+                        <div className="sop-detail-key">{L(FIELD_LABEL[k] ?? k)}</div>
+                        <div className="sop-detail-val">{typeof v === "object" ? JSON.stringify(v, null, 2) : String(v)}</div>
+                      </div>
+                    ))}
+                  {graph.edges.filter((e) => e.from === selected.id && e.when).length > 0 && (
+                    <div className="sop-detail-field">
+                      <div className="sop-detail-key">{L("分支条件")}</div>
+                      {graph.edges.filter((e) => e.from === selected.id && e.when).map((e, i) => (
+                        <div className="sop-detail-val" key={i}>{e.when} → {e.to}</div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <p className="empty">{L("点选画布上的节点，查看它的明细。")}</p>
+              )}
+            </aside>
           </div>
         </>
       )}

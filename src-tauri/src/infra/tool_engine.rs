@@ -549,6 +549,7 @@ mod http_integration_tests {
             id: Some("sop-http".into()), name: "http 测试".into(),
             trigger_json: "{}".into(), risk: "low".into(), owner_policy: "agent".into(),
             definition: def, expect_version: None,
+            description: None,
         };
         store::upsert_sop(&c, &p).unwrap();
         let run_id = executor::start_run(&c, "sop-http", "build", "manual", &json!({}), &engine, &MockProvider).unwrap();
@@ -720,6 +721,7 @@ mod http_integration_tests {
             id: Some("sop-sse".into()), name: "sse 测试".into(),
             trigger_json: "{}".into(), risk: "low".into(), owner_policy: "agent".into(),
             definition: def, expect_version: None,
+            description: None,
         };
         store::upsert_sop(&c, &p).unwrap();
         let run_id = executor::start_run(&c, "sop-sse", "build", "manual", &json!({}), &engine, &MockProvider).unwrap();

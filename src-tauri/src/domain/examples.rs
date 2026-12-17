@@ -60,6 +60,7 @@ fn http_tool(id: &str, title: &str, url: &str, query: Value) -> ToolDefPayload {
             "read_only": true
         }),
         enabled: true,
+        description: None,
     }
 }
 
@@ -190,6 +191,7 @@ fn shopify_mcp_tool(id: &str, title: &str, server: &str, tool: &str, _args: Valu
             "plane": "public"
         }),
         enabled: true,
+        description: None,
     }
 }
 
@@ -306,30 +308,35 @@ pub fn install_builtin_tools(conn: &rusqlite::Connection) -> AppResult<Vec<Strin
             risk: "low".into(), server: FS_SERVER.into(), command: "mcp".into(),
             scope: json!({"kind":"mcp","server":FS_SERVER,"tool":"read_file","read_only":true,"plane":"public"}),
             enabled: true,
+            description: None,
         },
         ToolDefPayload {
             id: "builtin:fs-list".into(), title: "内置目录列表（sandbox）".into(),
             risk: "low".into(), server: FS_SERVER.into(), command: "mcp".into(),
             scope: json!({"kind":"mcp","server":FS_SERVER,"tool":"list_dir","read_only":true,"plane":"public"}),
             enabled: true,
+            description: None,
         },
         ToolDefPayload {
             id: "builtin:shell-run".into(), title: "内置只读命令（白名单）".into(),
             risk: "low".into(), server: SHELL_SERVER.into(), command: "mcp".into(),
             scope: json!({"kind":"mcp","server":SHELL_SERVER,"tool":"run","read_only":true,"plane":"public"}),
             enabled: true,
+            description: None,
         },
         ToolDefPayload {
             id: "builtin:browser-navigate".into(), title: "内置浏览器·打开页面".into(),
             risk: "low".into(), server: "builtin-browser".into(), command: "mcp".into(),
             scope: json!({"kind":"mcp","server":"builtin-browser","tool":"navigate","read_only":true,"plane":"public"}),
             enabled: true,
+            description: None,
         },
         ToolDefPayload {
             id: "builtin:browser-snapshot".into(), title: "内置浏览器·页面快照（含转人工判定）".into(),
             risk: "low".into(), server: "builtin-browser".into(), command: "mcp".into(),
             scope: json!({"kind":"mcp","server":"builtin-browser","tool":"snapshot","read_only":true,"plane":"public"}),
             enabled: true,
+            description: None,
         },
     ];
     let mut ids = Vec::new();

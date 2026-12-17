@@ -2,8 +2,11 @@ import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react
 import { listen } from "@tauri-apps/api/event";
 import {
   LayoutDashboard, Workflow, Wrench, Puzzle, BookOpen, Sparkles, Settings2, LogIn, UserRound, LockKeyhole, ChevronDown, ChartNoAxesCombined,
+  ListTree, Pencil, Eye, Columns3, FilePlus2, Trash2, CalendarClock, Square, LayoutGrid,
 } from "lucide-react";
 import ToolsPanel from "./components/ToolsPanel";
+import StageSelect, { StageBadge } from "./components/StageSelect";
+import ComboSelect, { type ComboOption } from "./components/ComboSelect";
 import ExperiencePanel from "./components/ExperiencePanel";
 import CustomToolsPanel from "./components/CustomToolsPanel";
 import LlmPanel from "./components/LlmPanel";
@@ -32,6 +35,7 @@ import {
   runRetry,
   runStart,
   runAsAgent,
+  canManageGrants,
   scheduleSet,
   sopSetEnabled,
   sopDelete,
@@ -40,14 +44,30 @@ import {
   type RunDetail,
   type RunRow,
   type CurrentUser,
+  type ScheduleInfo,
+  type SopRow,
 } from "./lib/ipc";
+
+// 后端 resume 失败时写入 run.note 的标记，界面据此显示错误横幅。
+const ERROR_NOTE_MARK = "推进失败：";
+
+const RISK_LABEL: Record<string, string> = { low: "低风险", medium: "中风险", high: "高风险" };
+const OWNER_LABEL: Record<string, string> = { human: "全人工", agent: "全 Agent", hybrid: "人机协同" };
+const RISK_OPTIONS: ComboOption[] = Object.entries(RISK_LABEL).map(([value, label]) => ({ value, label }));
+const OWNER_OPTIONS: ComboOption[] = Object.entries(OWNER_LABEL).map(([value, label]) => ({ value, label }));
+const RISK_FILTER_OPTIONS: ComboOption[] = [{ value: "", label: "全部风险" }, ...RISK_OPTIONS];
+const OWNER_FILTER_OPTIONS: ComboOption[] = [{ value: "", label: "全部归属" }, ...OWNER_OPTIONS];
+const ALL_LABEL = "全部";
 
 const STATUS_ZH: Record<string, string> = {
   pending: "待运行", running: "运行中", wait_human: "待人工", rejected: "已打回",
   review: "待仲裁", done: "完成", failed: "失败", cancelled: "已取消",
 };
+// 功能开关：经验沉淀暂不开放，等有真实客户需求时改成 true 即可恢复，无需改其它代码。
+const EXPERIENCE_ENABLED = false;
+
 // 侧栏导航项：icon 用 lucide，key 与 tab state 一致。label 渲染时按当前语言查字典。
-const NAV_ITEMS = [
+const NAV_ITEMS_ALL = [
   { key: "board", label: "运营看板", i18n: "nav.board", icon: LayoutDashboard },
   { key: "stats", label: "历史分析", i18n: "nav.stats", icon: ChartNoAxesCombined },
   { key: "canvas", label: "自定义 SOP", i18n: "nav.canvas", icon: Workflow },
@@ -55,9 +75,66 @@ const NAV_ITEMS = [
   { key: "custom", label: "自定义工具", i18n: "nav.custom", icon: Puzzle },
   { key: "experience", label: "经验沉淀", i18n: "nav.experience", icon: BookOpen },
   { key: "llm", label: "AI / 建 SOP", i18n: "nav.llm", icon: Sparkles },
-  { key: "config", label: "配置 / MCP", i18n: "nav.config", icon: Settings2 },
+  { key: "config", label: "配置", i18n: "nav.config", icon: Settings2 },
   { key: "user", label: "用户与权限", i18n: "nav.user", icon: UserRound },
 ] as const;
+const NAV_ITEMS = NAV_ITEMS_ALL.filter((item) => EXPERIENCE_ENABLED || item.key !== "experience");
+
+// 自定义 SOP 页 toolbox：列表 + 编辑/只读/泳道 + 调度。
+const SOP_MODES = [
+  { key: "list", label: "已生成 SOP", icon: ListTree },
+  { key: "edit", label: "编辑", icon: Pencil },
+  { key: "read", label: "只读", icon: Eye },
+  { key: "lane", label: "泳道", icon: Columns3 },
+  { key: "schedule", label: "sop调度", icon: CalendarClock },
+] as const;
+
+// 固定调度间隔快捷项（秒），cron 表达式另行输入。
+const INTERVAL_OPTIONS: ComboOption[] = [
+  { value: "0", label: "设自动" },
+  { value: "600", label: "10 分钟" },
+  { value: "1800", label: "30 分钟" },
+  { value: "3600", label: "1 小时" },
+  { value: "86400", label: "1 天" },
+];
+
+const HISTORY_RANGE_OPTIONS: ComboOption[] = [
+  { value: "week", label: "本周" },
+  { value: "month", label: "本月" },
+  { value: "year", label: "本年" },
+  { value: "custom", label: "自定义" },
+];
+
+const SCHED_TYPE_FILTER_OPTIONS: ComboOption[] = [
+  { value: "", label: "全部类型" },
+  { value: "interval", label: "固定间隔" },
+  { value: "cron", label: "cron" },
+  { value: "once", label: "定时一次" },
+  { value: "date", label: "仅记日期" },
+];
+
+// epoch 秒 → datetime-local 输入框用的本地时间串 yyyy-mm-ddThh:mm
+function localDateTimeInput(ts: number): string {
+  const d = new Date(ts * 1000);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+// 调度方案生效日期：once 用目标时刻、date 用记录日期、interval/cron 用下次运行日期。
+function scheduleEffectiveDate(sc: ScheduleInfo): string {
+  if (sc.mode === "date") return sc.recordDate ?? "";
+  const ts = sc.mode === "once" ? sc.runAt : sc.nextRunAt;
+  return ts ? dayStr(ts) : "";
+}
+
+// 看板下拉每行展示的具体调度内容。
+function scheduleHint(sc: ScheduleInfo | undefined): string {
+  if (!sc) return L("未设自动");
+  if (sc.mode === "cron") return `cron ${sc.cronExpr ?? ""}`;
+  if (sc.mode === "once") return `${L("时间")} ${formatTime(sc.runAt, true)}`;
+  if (sc.mode === "date") return `${L("不定时间")} ${sc.recordDate ?? ""}`;
+  return `${L("固定间隔")} ${sc.intervalSecs}s`;
+}
 
 // 本地日期 yyyy-mm-dd，用于运营看板的日期范围过滤（字符串比较即按时间先后）。
 function dayStr(sec: number): string {
@@ -65,6 +142,22 @@ function dayStr(sec: number): string {
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${d.getFullYear()}-${m}-${day}`;
+}
+// 历史查询的时间范围预设：本周=本周一至今，本月=1 号至今，本年=1 月 1 日至今。
+type HistoryRangePreset = "week" | "month" | "year" | "custom";
+function presetRange(preset: Exclude<HistoryRangePreset, "custom">): { from: string; to: string } {
+  const now = new Date();
+  const to = dayStr(now.getTime() / 1000);
+  let d: Date;
+  if (preset === "week") {
+    const mondayOffset = (now.getDay() + 6) % 7;
+    d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - mondayOffset);
+  } else if (preset === "month") {
+    d = new Date(now.getFullYear(), now.getMonth(), 1);
+  } else {
+    d = new Date(now.getFullYear(), 0, 1);
+  }
+  return { from: dayStr(d.getTime() / 1000), to };
 }
 function clockStr(sec: number | null): string {
   if (!sec) return "—";
@@ -98,12 +191,35 @@ export default function App() {
   const [err, setErr] = useState("");
   const [tab, setTab] = useState<"board" | "stats" | "canvas" | "tools" | "custom" | "experience" | "llm" | "config" | "user">("board");
   const [currentUser, setCurrentUser] = useState<CurrentUser | null>(null);
+  // 每个 SOP 在任务列表里单独选运行阶段，默认执行。
+  const [sopStages, setSopStages] = useState<Record<string, string>>({});
+  const stageOf = (id: string) => sopStages[id] ?? "build";
+  const [canManage, setCanManage] = useState(false);
   const [selCanvasSop, setSelCanvasSop] = useState("");
-  const [canvasMode, setCanvasMode] = useState<"read" | "edit" | "lane">("edit");
+  const [canvasMode, setCanvasMode] = useState<"list" | "read" | "edit" | "lane" | "schedule">("list");
+  // 切换 SOP 页内模式时收起新建/删除弹窗，避免弹窗残留在别的视图上。
+  const switchCanvasMode = (m: "list" | "read" | "edit" | "lane" | "schedule") => {
+    setCanvasMode(m);
+    setSopDialog("");
+  };
   // 新建 / 删除 SOP 弹窗
   const [sopDialog, setSopDialog] = useState<"" | "create" | "delete">("");
   const [sopNameDraft, setSopNameDraft] = useState("");
+  const [sopDescDraft, setSopDescDraft] = useState("");
+  const [sopRiskDraft, setSopRiskDraft] = useState("low");
+  const [sopOwnerDraft, setSopOwnerDraft] = useState("hybrid");
   const [sopConfirmDraft, setSopConfirmDraft] = useState("");
+  // 已生成 SOP 列表过滤 + 调度 cron 草稿
+  const [sopSearch, setSopSearch] = useState("");
+  const [sopFilterRisk, setSopFilterRisk] = useState("");
+  const [sopFilterOwner, setSopFilterOwner] = useState("");
+  // 调度页：单/多视图 + cron/一次性/仅日期草稿
+  const [schedView, setSchedView] = useState<"single" | "multiple">("single");
+  const [schedQuery, setSchedQuery] = useState("");
+  const [schedType, setSchedType] = useState("");
+  const [cronDraft, setCronDraft] = useState<Record<string, string>>({});
+  const [onceDraft, setOnceDraft] = useState<Record<string, string>>({});
+  const [dateDraft, setDateDraft] = useState<Record<string, string>>({});
 
   // 运营看板：左上视图、右上按日期范围统计 + SOP 下拉选择。
   const [boardView, setBoardView] = useState<"board" | "gantt" | "lane">("board");
@@ -127,10 +243,18 @@ export default function App() {
   const [pillPos, setPillPos] = useState<{ top: number; left: number } | null>(null);
   // 历史分析：子 tab 与查询条件。
   const [historySub, setHistorySub] = useState<"query" | "stats">("query");
-  const [historyFrom, setHistoryFrom] = useState(() => dayStr(Date.now() / 1000 - 30 * 86400));
-  const [historyTo, setHistoryTo] = useState(() => dayStr(Date.now() / 1000));
+  const [historyRange, setHistoryRange] = useState<HistoryRangePreset>("week");
+  const [historyFrom, setHistoryFrom] = useState(() => presetRange("week").from);
+  const [historyTo, setHistoryTo] = useState(() => presetRange("week").to);
   const [historySop, setHistorySop] = useState("");
   const [historyStatus, setHistoryStatus] = useState("");
+  const chooseHistoryRange = (v: HistoryRangePreset) => {
+    setHistoryRange(v);
+    if (v === "custom") return;
+    const b = presetRange(v);
+    setHistoryFrom(b.from);
+    setHistoryTo(b.to);
+  };
 
   const refresh = useCallback(async () => {
     try {
@@ -163,11 +287,11 @@ export default function App() {
           { from: "n0", to: "n1" }, { from: "n1", to: "n2" }, { from: "n2", to: "n3" },
         ],
       };
-      await sopUpsert({ id, name, triggerJson: "{}", risk: "low", ownerPolicy: "hybrid", definition: def as unknown as Record<string, unknown> });
+      await sopUpsert({ id, name, description: sopDescDraft.trim(), triggerJson: "{}", risk: sopRiskDraft, ownerPolicy: sopOwnerDraft, definition: def as unknown as Record<string, unknown> });
       await refresh();
       setSelCanvasSop(id);
       setCanvasMode("edit");
-      setSopDialog(""); setSopNameDraft("");
+      setSopDialog(""); setSopNameDraft(""); setSopDescDraft(""); setSopRiskDraft("low"); setSopOwnerDraft("hybrid");
     } catch (e) { setErr(errMessage(e)); }
     finally { setBusy(""); }
   }
@@ -187,6 +311,11 @@ export default function App() {
   }
 
   useEffect(() => { void refresh(); }, [refresh]);
+
+  // 授权管理边界以后端为准（首个用户 users 表空时也放行）。
+  useEffect(() => {
+    void canManageGrants().then(setCanManage).catch(() => setCanManage(false));
+  }, [currentUser]);
 
   // 后端 config 的 theme 是跨重启/机器权威：挂载后用它校正首屏的 localStorage 值。
   // 后端无值则保留首屏选择（首次启动时由 saveTheme 写入后端）。
@@ -294,10 +423,33 @@ export default function App() {
     }
   }
 
-  // ---- 运营看板派生数据：日期范围 → SOP 列表 / 计数 / 当前视图内容 ----
+  // ---- 已生成 SOP 列表过滤：名称/说明搜索 + 风险 + 归属策略（与已注册工具页同构）----
+  const sopQuery = sopSearch.trim().toLowerCase();
+  const filteredSops = (data?.sops ?? []).filter((s) => {
+    const hitQ = !sopQuery || [s.name, s.description].some((v) => (v ?? "").toLowerCase().includes(sopQuery));
+    const hitRisk = !sopFilterRisk || s.risk === sopFilterRisk;
+    const hitOwner = !sopFilterOwner || s.ownerPolicy === sopFilterOwner;
+    return hitQ && hitRisk && hitOwner;
+  });
+
+  // ---- 调度页派生数据 ----
+  const schedOf = (s: SopRow) => data?.schedules.find((x) => x.sopId === s.id);
+  const schedModeOf = (s: SopRow) => schedOf(s)?.mode ?? "none";
+  const singleSop = (data?.sops ?? []).find((s) => s.id === selCanvasSop) ?? (data?.sops ?? [])[0] ?? null;
+  const schedQueryLower = schedQuery.trim().toLowerCase();
+  const filteredScheduleSops = (data?.sops ?? []).filter((s) => {
+    const hitQ = !schedQueryLower || [s.name, s.description].some((v) => (v ?? "").toLowerCase().includes(schedQueryLower));
+    const hitType = !schedType || schedModeOf(s) === schedType;
+    return hitQ && hitType;
+  });
+
+  // ---- 运营看板派生数据：日期范围 → 有调度方案的 SOP / 计数 / 当前视图内容 ----
   const datedRuns = boardRuns.filter((r) => runInRange(r, dateFrom, dateTo));
-  const datedSopIds = new Set(datedRuns.map((r) => r.sopId));
-  const pickerSops = (data?.sops ?? []).filter((s) => datedSopIds.has(s.id));
+  const scheduledIds = new Set((data?.schedules ?? []).filter((sc) => {
+    const d = scheduleEffectiveDate(sc);
+    return Boolean(d) && (!dateFrom || d >= dateFrom) && (!dateTo || d <= dateTo);
+  }).map((sc) => sc.sopId));
+  const pickerSops = (data?.sops ?? []).filter((s) => scheduledIds.has(s.id));
   const activeSopId = selectedSopId && pickerSops.some((s) => s.id === selectedSopId)
     ? selectedSopId : (pickerSops[0]?.id ?? "");
   const activeSop = pickerSops.find((s) => s.id === activeSopId) ?? null;
@@ -338,6 +490,50 @@ export default function App() {
     if (latest) setSelectedStepId(latest.id);
   }, [ganttDetail, autoFollow]);
 
+  // 单/多视图共用的「一条 SOP 的调度设置」。
+  const renderScheduleSettings = (s: SopRow) => {
+    const sched = data?.schedules.find((x) => x.sopId === s.id);
+    const expr = cronDraft[s.id] ?? sched?.cronExpr ?? "";
+    const onceVal = onceDraft[s.id] ?? (sched?.mode === "once" && sched.runAt ? localDateTimeInput(sched.runAt) : "");
+    const dateVal = dateDraft[s.id] ?? sched?.recordDate ?? "";
+    const activeInterval = sched?.mode === "interval" ? String(sched.intervalSecs) : "";
+    return (
+      <li key={s.id} data-sop-id={s.id}>
+        <div className="row">
+          <strong>{s.name}</strong><span className="ver">v{s.version}</span>
+          <span className={`pill ${sched ? "on" : "off"}`} data-sched-label="1">{scheduleHint(sched)}</span>
+        </div>
+        <div className="row actions sched">
+          <button className="run-primary" data-testid="sched-run-now" disabled={!!busy}
+            onClick={() => void runAndOpen(() => runStart(s.id, stageOf(s.id)))}>{L("立即运行")}</button>
+          {INTERVAL_OPTIONS.filter((o) => o.value !== "0").map((o) => (
+            <button key={o.value} className={`sched-preset${activeInterval === o.value ? " active" : ""}`} disabled={!!busy}
+              onClick={() => void act(L("设自动"), () => scheduleSet(s.id, true, Number(o.value), null))}>{L(o.label)}</button>
+          ))}
+          <label>{L("cron（分 时 日 月 周）")}
+            <input className="cron-input" placeholder="0 9 * * *" value={expr} disabled={!!busy}
+              onChange={(e) => setCronDraft((d) => ({ ...d, [s.id]: e.target.value }))} />
+          </label>
+          <button disabled={!!busy || !expr.trim()} onClick={() => void act(L("设置 cron"), () => scheduleSet(s.id, true, 0, expr.trim()))}>{L("用 cron")}</button>
+          <label>{L("目标时间")}
+            <input type="datetime-local" data-testid="sched-once" value={onceVal} disabled={!!busy}
+              onChange={(e) => setOnceDraft((d) => ({ ...d, [s.id]: e.target.value }))} />
+          </label>
+          <button disabled={!!busy || !onceVal} onClick={() => void act(L("设为一次"), () =>
+            scheduleSet(s.id, true, 0, null, { mode: "once", runAt: Math.floor(new Date(onceVal).getTime() / 1000) }))}>{L("设为一次")}</button>
+          <label>{L("记录日期")}
+            <input type="date" data-testid="sched-date" value={dateVal} disabled={!!busy}
+              onChange={(e) => setDateDraft((d) => ({ ...d, [s.id]: e.target.value }))} />
+          </label>
+          <button disabled={!!busy || !dateVal} onClick={() => void act(L("仅记日期"), () =>
+            scheduleSet(s.id, true, 0, null, { mode: "date", recordDate: dateVal }))}>{L("仅记日期")}</button>
+          {sched && <button disabled={!!busy} onClick={() => void act(L("停自动"), () => scheduleSet(s.id, false, 0, null))}>{L("停自动")}</button>}
+        </div>
+        {sched && <div className="row sub-row">{scheduleHint(sched)}{sched.lastRunAt ? ` · ${L("上次")} ${formatTime(sched.lastRunAt)}` : ""}</div>}
+      </li>
+    );
+  };
+
   return (
     <div className={`app-root${contentFull ? " content-full" : ""}`} data-app="abiflow">
       {/* 顶部导航 bar：logo + 产品名 + 全局状态 */}
@@ -363,7 +559,7 @@ export default function App() {
                 <button
                   key={item.key}
                   className={tab === item.key ? "app-nav-item on" : "app-nav-item"}
-                  onClick={() => setTab(item.key)}
+                  onClick={() => { setTab(item.key); setSopDialog(""); }}
                 >
                   <Icon size={16} strokeWidth={1.8} />
                   <span>{tr(item.i18n, item.label)}</span>
@@ -390,29 +586,39 @@ export default function App() {
       {tab === "canvas" ? (
         !data ? <p>{L("加载中…")}</p> : (
           <>
-            <section className="actions">
-              <select value={selCanvasSop} onChange={(e) => setSelCanvasSop(e.target.value)}>
-                <option value="">{L("选一条 SOP 查看画布")}</option>
-                {data.sops.map((s) => (
-                  <option key={s.id} value={s.id}>{s.name} · v{s.version}</option>
-                ))}
-              </select>
-              <button data-testid="canvas-mode-edit" className={`tab canvas-mode${canvasMode === "edit" ? " on" : ""}`} onClick={() => setCanvasMode("edit")}>{L("编辑")}</button>
-              <button data-testid="canvas-mode-read" className={`tab canvas-mode${canvasMode === "read" ? " on" : ""}`} onClick={() => setCanvasMode("read")}>{L("只读")}</button>
-              <button data-testid="canvas-mode-lane" className={`tab canvas-mode${canvasMode === "lane" ? " on" : ""}`} onClick={() => setCanvasMode("lane")}>{L("泳道")}</button>
-              <button data-testid="sop-create" onClick={() => { setSopDialog("create"); setSopNameDraft(""); setErr(""); }}>{L("+ 新建 SOP")}</button>
-              <button data-testid="sop-delete" disabled={!selCanvasSop} onClick={() => { setSopDialog("delete"); setSopConfirmDraft(""); setErr(""); }}>{L("删除 SOP")}</button>
-            </section>
-            {sopDialog === "create" && (
+            <nav className="toolbox sop-toolbox" data-testid="sop-toolbox" aria-label={L("工具箱")}>
+              {SOP_MODES.map((m) => {
+                const Icon = m.icon;
+                const on = canvasMode === m.key;
+                return (
+                  <button key={m.key} data-testid={`sop-mode-${m.key}`} data-active={on}
+                    aria-pressed={on} onClick={() => switchCanvasMode(m.key)}>
+                    <span className="tb-icon"><Icon size={20} strokeWidth={2} /></span>
+                    <span className="tb-label">{L(m.label)}</span>
+                  </button>
+                );
+              })}
+            </nav>
+            {sopDialog === "create" && canvasMode === "list" && (
               <section className="sop-dialog" data-testid="create-dialog">
-                <label className="row">{L("SOP 名称")}<input value={sopNameDraft} onChange={(e) => setSopNameDraft(e.target.value)} placeholder={L("例如：每日异常巡检")} /></label>
+                <h2>{L("新建 SOP")}</h2>
+                <div className="sop-form-grid">
+                  <label className="stack">{L("SOP 名称")}<input value={sopNameDraft} onChange={(e) => setSopNameDraft(e.target.value)} placeholder={L("例如：每日异常巡检")} /></label>
+                  <label className="stack">{L("说明")}<input value={sopDescDraft} onChange={(e) => setSopDescDraft(e.target.value)} placeholder={L("这个 SOP 能做什么")} /></label>
+                  <label className="stack">{L("风险")}
+                    <ComboSelect options={RISK_OPTIONS} value={sopRiskDraft} onChange={setSopRiskDraft} testId="sop-create-risk" triggerClassName="combo-trigger form" />
+                  </label>
+                  <label className="stack">{L("归属策略")}
+                    <ComboSelect options={OWNER_OPTIONS} value={sopOwnerDraft} onChange={setSopOwnerDraft} testId="sop-create-owner" triggerClassName="combo-trigger form" />
+                  </label>
+                </div>
                 <div className="row actions">
                   <button onClick={createSop} disabled={!sopNameDraft.trim() || !!busy}>{busy === "create-sop" ? L("创建中…") : L("创建")}</button>
                   <button onClick={() => setSopDialog("")}>{L("取消")}</button>
                 </div>
               </section>
             )}
-            {sopDialog === "delete" && (
+            {sopDialog === "delete" && canvasMode === "list" && (
               <section className="sop-dialog danger" data-testid="delete-dialog">
                 <p>{L("删除不可恢复。请输入 SOP 名称")} <strong>{data?.sops.find((s) => s.id === selCanvasSop)?.name}</strong>{L("确认：")}</p>
                 <label className="row">{L("确认名称")}<input value={sopConfirmDraft} onChange={(e) => setSopConfirmDraft(e.target.value)} /></label>
@@ -422,10 +628,69 @@ export default function App() {
                 </div>
               </section>
             )}
-            {selCanvasSop ? (
+            {canvasMode === "list" ? (
+              <section className="card sop-list-panel" data-testid="sop-list">
+                <div className="row actions sop-list-head">
+                  <h2>{L("已生成 SOP")} <span className="count">{filteredSops.length}/{data.sops.length}</span></h2>
+                  <span className="toolbar-spacer" />
+                  <button data-testid="sop-create" onClick={() => { setSopDialog("create"); setSopNameDraft(""); setSopDescDraft(""); setErr(""); }}><FilePlus2 size={15} /> {L("新建 SOP")}</button>
+                  <button data-testid="sop-delete" className="danger" disabled={!selCanvasSop} onClick={() => { setSopDialog("delete"); setSopConfirmDraft(""); setErr(""); }}><Trash2 size={15} /> {L("删除 SOP")}</button>
+                </div>
+                <p className="sub-row">{L("点选一条 SOP，再用上方「编辑 / 只读 / 泳道 / 调度」查看。")}</p>
+                <div className="tool-filters">
+                  <input data-testid="sop-search" value={sopSearch} onChange={(e) => setSopSearch(e.target.value)} placeholder={L("搜索 名称 / 说明…")} />
+                  <ComboSelect options={RISK_FILTER_OPTIONS} value={sopFilterRisk} onChange={setSopFilterRisk} testId="sop-filter-risk" triggerClassName="combo-trigger form" menuWidth={160} />
+                  <ComboSelect options={OWNER_FILTER_OPTIONS} value={sopFilterOwner} onChange={setSopFilterOwner} testId="sop-filter-owner" triggerClassName="combo-trigger form" menuWidth={160} />
+                </div>
+                <div className="sop-list-grid">
+                  {filteredSops.map((s) => (
+                    <div key={s.id} data-testid="sop-card" className={`sop-card${selCanvasSop === s.id ? " selected" : ""}`}
+                      onClick={() => { setSelCanvasSop(s.id); }}>
+                      <div className="sop-card-head"><strong>{s.name}</strong><span className="ver">v{s.version}</span></div>
+                      <p className="sop-card-desc">{s.description || L("暂无说明")}</p>
+                      <div className="sop-card-meta"><span className="pill">{L(RISK_LABEL[s.risk] ?? s.risk)}</span><span className="ver">{L(OWNER_LABEL[s.ownerPolicy] ?? s.ownerPolicy)}</span></div>
+                    </div>
+                  ))}
+                  {data.sops.length === 0 && <p className="empty">{L("还没有 SOP，点「新建 SOP」创建一条。")}</p>}
+                  {data.sops.length > 0 && filteredSops.length === 0 && <p className="empty">{L("没有匹配的 SOP。")}</p>}
+                </div>
+              </section>
+            ) : canvasMode === "schedule" ? (
+              <section className="card" data-testid="sop-schedule">
+                <div className="row sched-head">
+                  <h2>{L("SOP 调度")}</h2>
+                  <span className="toolbar-spacer" />
+                  <div className="sched-view-switch" role="group" aria-label={L("显示模式")}>
+                    <button data-testid="sched-view-single" title={L("单个")} aria-pressed={schedView === "single"}
+                      className={schedView === "single" ? "on" : ""} onClick={() => setSchedView("single")}><Square size={15} /></button>
+                    <button data-testid="sched-view-multiple" title={L("多个")} aria-pressed={schedView === "multiple"}
+                      className={schedView === "multiple" ? "on" : ""} onClick={() => setSchedView("multiple")}><LayoutGrid size={15} /></button>
+                  </div>
+                </div>
+                <p className="sub-row">{L("可设固定间隔、cron、定时一次或仅记日期；定时一次触发后自动清除。")}</p>
+                {schedView === "single" ? (
+                  singleSop ? <ul className="list">{renderScheduleSettings(singleSop)}</ul>
+                    : <p className="empty">{L("请先到「已生成 SOP」选一条。")}</p>
+                ) : (
+                  <>
+                    <div className="tool-filters">
+                      <input data-testid="sched-search" value={schedQuery} onChange={(e) => setSchedQuery(e.target.value)}
+                        placeholder={L("搜索 名称 / 说明…")} />
+                      <ComboSelect options={SCHED_TYPE_FILTER_OPTIONS} value={schedType} onChange={setSchedType}
+                        testId="sched-filter-type" triggerClassName="combo-trigger form" menuWidth={160} />
+                    </div>
+                    <ul className="list">
+                      {filteredScheduleSops.map(renderScheduleSettings)}
+                      {data.sops.length > 0 && filteredScheduleSops.length === 0 && <p className="empty">{L("没有匹配的 SOP。")}</p>}
+                      {data.sops.length === 0 && <p className="empty">{L("还没有 SOP，点「新建 SOP」创建一条。")}</p>}
+                    </ul>
+                  </>
+                )}
+              </section>
+            ) : selCanvasSop ? (
               (() => {
                 const sop = data.sops.find((s) => s.id === selCanvasSop);
-                if (!sop) return <p className="empty">{L("SOP 不存在。")}</p>;
+                if (!sop) return <p className="empty">{L("SOP 不存在，请到「已生成 SOP」重选。")}</p>;
                 return canvasMode === "edit"
                   ? <SopEditor sop={sop} lang={lang} onSaved={refresh} />
                   : canvasMode === "lane"
@@ -434,17 +699,17 @@ export default function App() {
                     : <SopCanvas sop={sop} lang={lang} />;
               })()
             ) : (
-              <p className="empty">{L("先选一条 SOP。")}</p>
+              <p className="empty">{L("请先到「已生成 SOP」选一条。")}</p>
             )}
           </>
         )
       ) : tab === "tools" ? (
-        <ToolsPanel onError={setErr} role={currentUser?.role ?? "agent"} />
+        <ToolsPanel onError={setErr} role={currentUser?.role ?? "agent"} canManage={canManage} />
       ) : tab === "user" ? (
         <UserPanel onError={setErr} onUserChange={setCurrentUser} />
       ) : tab === "custom" ? (
         <CustomToolsPanel onError={setErr} />
-      ) : tab === "experience" ? (
+      ) : tab === "experience" && EXPERIENCE_ENABLED ? (
         <ExperiencePanel onError={setErr} />
       ) : tab === "llm" ? (
         <LlmPanel onError={setErr} />
@@ -515,7 +780,7 @@ export default function App() {
                     <button disabled={!!busy} onClick={() => act(L("刷新"), refresh)}>{L("刷新")}</button>
                   </div>
                   {pickerSops.length === 0 ? (
-                    <p className="empty">{L("该日期范围内没有运行记录，换个日期试试。")}</p>
+                    <p className="empty">{L("该日期范围内没有已设调度的 SOP")}</p>
                   ) : (
                     <ul className="list sop-picker-list">
                       {pickerSops.map((s) => {
@@ -533,27 +798,31 @@ export default function App() {
                             <div className="sop-picker-select">
                               <strong>{s.name}</strong> <span className="ver">v{s.version}</span>
                             </div>
+                            <span className="sched-hint" data-testid="sched-hint">{scheduleHint(sched)}</span>
+                            <span className="stage-select-wrap" onClick={(e) => e.stopPropagation()}>
+                              <StageSelect
+                                value={stageOf(s.id)}
+                                testId="sop-stage"
+                                onChange={(v) => setSopStages((prev) => ({ ...prev, [s.id]: v }))}
+                              />
+                            </span>
                             <div className="row actions sop-picker-actions">
-                              <button disabled={!!busy} onClick={(e) => { e.stopPropagation(); void runAndOpen(() => runStart(s.id)); }}>{L("手动运行")}</button>
-                              <button disabled={!!busy} onClick={(e) => { e.stopPropagation(); void runAndOpen(() => runAsAgent(s.id)); }}>{L("以 agent 跑")}</button>
+                              <button className="run-primary" disabled={!!busy} onClick={(e) => { e.stopPropagation(); void runAndOpen(() => runStart(s.id, stageOf(s.id))); }}>{L("手动运行")}</button>
+                              <button disabled={!!busy} onClick={(e) => { e.stopPropagation(); void runAndOpen(() => runAsAgent(s.id, stageOf(s.id))); }}>{L("以 agent 跑")}</button>
                               <button disabled={!!busy} onClick={(e) => { e.stopPropagation(); void act(L("启停"), () => sopSetEnabled(s.id, !s.enabled)); }}>
                                 {s.enabled ? L("停用") : L("启用")}
                               </button>
                               {sched ? (
                                 <button disabled={!!busy} onClick={(e) => { e.stopPropagation(); void act(L("停自动"), () => scheduleSet(s.id, false, 0, null)); }}>{L("停自动")}</button>
                               ) : (
-                                <select
-                                  disabled={!!busy}
+                                <ComboSelect
+                                  options={INTERVAL_OPTIONS}
                                   value="0"
-                                  onClick={(e) => e.stopPropagation()}
-                                  onChange={(e) => { if (e.target.value !== "0") void act(L("设自动"), () => scheduleSet(s.id, true, Number(e.target.value), null)); }}
-                                >
-                                  <option value="0">{L("设自动")}</option>
-                                  <option value="600">{L("10 分钟")}</option>
-                                  <option value="1800">{L("30 分钟")}</option>
-                                  <option value="3600">{L("1 小时")}</option>
-                                  <option value="86400">{L("1 天")}</option>
-                                </select>
+                                  disabled={!!busy}
+                                  onChange={(v) => { if (v !== "0") void act(L("设自动"), () => scheduleSet(s.id, true, Number(v), null)); }}
+                                  triggerClassName="combo-trigger compact"
+                                  menuWidth={160}
+                                />
                               )}
                             </div>
                           </li>
@@ -589,6 +858,9 @@ export default function App() {
                         onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") focusRun(r.id); }}
                       >
                         <div className="pill-task-name">{data?.sops.find((s) => s.id === r.sopId)?.name ?? r.sopId}</div>
+                        <span className="stage-select-wrap" onClick={(e) => e.stopPropagation()}>
+                          <StageBadge value={r.mode} />
+                        </span>
                         <div className="row pill-task-meta">
                           <span className="pill-task-status">{statusLabel(r.status)}</span>
                           <span>{L("日期")} {dayStr(r.startedAt ?? 0)}</span>
@@ -640,6 +912,9 @@ export default function App() {
                       </span>
                     )}
                   </div>
+                  {ganttDetail.run.note?.includes(ERROR_NOTE_MARK) && (
+                    <p className="err" data-testid="run-error">{ganttDetail.run.note}</p>
+                  )}
                   {(() => {
                     const pending = ganttDetail.gates.filter((g) => g.decidedAt === null);
                     if (!pending.length) return null;
@@ -740,6 +1015,10 @@ export default function App() {
                             );
                           })()}
                         <button disabled={!!busy} onClick={() => act(L("接管"), async () => { await runControl(ganttDetail.run.id, "takeover", undefined, arbNote || undefined); setGanttDetail(await runGet(ganttDetail.run.id)); })}>{L("接管当前步")}</button>
+                        {ganttDetail.steps.some((s) => s.nodeType === "acceptance" && s.status !== "done") && (
+                          <button data-testid="skip-acceptance" disabled={!!busy}
+                            onClick={() => act(L("跳过验收"), async () => { await runControl(ganttDetail.run.id, "skip_step", undefined, arbNote || undefined); setGanttDetail(await runGet(ganttDetail.run.id)); })}>{L("跳过验收")}</button>
+                        )}
                         <button disabled={!!busy} onClick={() => act(L("改路径"), async () => { await runControl(ganttDetail.run.id, "change_path", pathTarget, arbNote || undefined); setGanttDetail(await runGet(ganttDetail.run.id)); })}>{L("改路径")}</button>
                       </div>
                     </div>
@@ -783,19 +1062,24 @@ export default function App() {
           <section className="card" data-testid="history-query">
             <h2>{L("历史查询")}</h2>
             <div className="row history-filters">
-              <label>{L("起")} <input type="date" value={historyFrom} onChange={(e) => setHistoryFrom(e.target.value)} /></label>
-              <label>{L("止")} <input type="date" value={historyTo} onChange={(e) => setHistoryTo(e.target.value)} /></label>
+              <label>{L("起")} <input type="date" value={historyFrom} onChange={(e) => { setHistoryFrom(e.target.value); setHistoryRange("custom"); }} /></label>
+              <label>{L("止")} <input type="date" value={historyTo} onChange={(e) => { setHistoryTo(e.target.value); setHistoryRange("custom"); }} /></label>
+              <label>{L("时间范围")}
+                <ComboSelect options={HISTORY_RANGE_OPTIONS} value={historyRange}
+                  onChange={(v) => chooseHistoryRange(v as HistoryRangePreset)} testId="history-range"
+                  triggerClassName="combo-trigger compact" menuWidth={140} />
+              </label>
               <label>SOP
-                <select value={historySop} onChange={(e) => setHistorySop(e.target.value)}>
-                  <option value="">{L("全部")}</option>
-                  {data.sops.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                </select>
+                <ComboSelect
+                  options={[{ value: "", label: ALL_LABEL }, ...data.sops.map((s) => ({ value: s.id, label: s.name, translate: false as const }))]}
+                  value={historySop} onChange={setHistorySop} testId="history-sop"
+                  triggerClassName="combo-trigger compact" menuWidth={220} />
               </label>
               <label>{L("状态")}
-                <select value={historyStatus} onChange={(e) => setHistoryStatus(e.target.value)}>
-                  <option value="">{L("全部")}</option>
-                  {Object.keys(STATUS_ZH).map((k) => <option key={k} value={k}>{statusLabel(k)}</option>)}
-                </select>
+                <ComboSelect
+                  options={[{ value: "", label: ALL_LABEL }, ...Object.keys(STATUS_ZH).map((k) => ({ value: k, label: statusLabel(k), translate: false as const }))]}
+                  value={historyStatus} onChange={setHistoryStatus} testId="history-status"
+                  triggerClassName="combo-trigger compact" menuWidth={160} />
               </label>
             </div>
             <p className="sub-row">{L("共")} {historyRuns.length} {L("条记录（按开始日期）")}</p>
@@ -804,15 +1088,11 @@ export default function App() {
             ) : (
               <ul className="list">
                 {historyRuns.map((r) => (
-                  <li key={r.id} data-testid="history-run">
-                    <div className="row">
-                      <strong>{statusLabel(r.status)}</strong>
-                      <span className="ver">{r.sopId}</span>
-                      <span>{dayStr(r.startedAt ?? 0)}</span>
-                    </div>
-                    <div className="row actions">
-                      <button onClick={() => focusRun(r.id)}>{L("查看甘特图")}</button>
-                    </div>
+                  <li key={r.id} data-testid="history-run" className="history-run-row">
+                    <strong>{statusLabel(r.status)}</strong>
+                    <span className="ver">{r.sopId}</span>
+                    <span>{dayStr(r.startedAt ?? 0)}</span>
+                    <button onClick={() => focusRun(r.id)}>{L("查看甘特图")}</button>
                   </li>
                 ))}
               </ul>

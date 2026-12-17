@@ -1,0 +1,3 @@
+-- abiFlow schema v10：sops.description 人写的 SOP 作用说明（可空，空字符串=未填）
+-- sops 表已在 001_init 建立；这里按列存在性守卫加列，保证幂等重放。
+-- 说明只用于界面展示，不影响 definition（执行真相仍在 definition AST）。

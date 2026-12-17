@@ -8,7 +8,10 @@ const MIGRATION_V4: &str = include_str!("../../migrations/004_owner_delegation.s
 const MIGRATION_V6: &str = include_str!("../../migrations/006_reject_count.sql");
 const MIGRATION_V7: &str = include_str!("../../migrations/007_users.sql");
 const MIGRATION_V8: &str = include_str!("../../migrations/008_event_inbox.sql");
-const SCHEMA_VERSION: i64 = 8;
+const MIGRATION_V9: &str = include_str!("../../migrations/009_tool_description.sql");
+const MIGRATION_V10: &str = include_str!("../../migrations/010_sop_description.sql");
+const MIGRATION_V11: &str = include_str!("../../migrations/011_schedule_mode.sql");
+const SCHEMA_VERSION: i64 = 11;
 
 /// v2 要新增的列（table, column, ALTER 语句）。逐列按存在性执行，保证幂等。
 const V2_COLUMNS: &[(&str, &str, &str)] = &[
@@ -114,6 +117,62 @@ fn migrate(conn: &Connection) -> AppResult<()> {
         [],
     )
     .map_err(|e| AppError::Db(e.to_string()))?;
+    // v9: tools.description（人写的工具作用说明，界面展示用；执行真相仍在 scope_json）。
+    // SQLite ALTER 无 IF NOT EXISTS，按列存在性守卫保证幂等重放；旧库/新库都能安全执行。
+    let _ = MIGRATION_V9; // 文档性 include，实际 ALTER 在下方按列守卫执行
+    if !column_exists(conn, "tools", "description")? {
+        conn.execute(
+            "ALTER TABLE tools ADD COLUMN description TEXT NOT NULL DEFAULT ''",
+            [],
+        )
+        .map_err(|e| AppError::Db(format!("迁移 v9 失败（description）：{}", e)))?;
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_meta(version, applied_at) VALUES (9, CAST(strftime('%s','now') AS INTEGER))",
+        [],
+    )
+    .map_err(|e| AppError::Db(e.to_string()))?;
+    // v10: sops.description（人写的 SOP 作用说明，界面展示用；执行真相仍在 definition AST）。
+    let _ = MIGRATION_V10; // 文档性 include，实际 ALTER 在下方按列守卫执行
+    if !column_exists(conn, "sops", "description")? {
+        conn.execute(
+            "ALTER TABLE sops ADD COLUMN description TEXT NOT NULL DEFAULT ''",
+            [],
+        )
+        .map_err(|e| AppError::Db(format!("迁移 v10 失败（description）：{}", e)))?;
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_meta(version, applied_at) VALUES (10, CAST(strftime('%s','now') AS INTEGER))",
+        [],
+    )
+    .map_err(|e| AppError::Db(e.to_string()))?;
+    // v11: schedules.mode + record_date（一次性定时 / 仅记日期两种新语义）。
+    let _ = MIGRATION_V11; // 文档性 include，实际 ALTER 在下方按列守卫执行
+    if !column_exists(conn, "schedules", "mode")? {
+        conn.execute(
+            "ALTER TABLE schedules ADD COLUMN mode TEXT NOT NULL DEFAULT 'interval'",
+            [],
+        )
+        .map_err(|e| AppError::Db(format!("迁移 v11 失败（mode）：{}", e)))?;
+    }
+    if !column_exists(conn, "schedules", "record_date")? {
+        conn.execute(
+            "ALTER TABLE schedules ADD COLUMN record_date TEXT",
+            [],
+        )
+        .map_err(|e| AppError::Db(format!("迁移 v11 失败（record_date）：{}", e)))?;
+    }
+    // 回填：老的 cron 行有 cron_expr，必须标成 cron，否则新界面会误显示为固定间隔。
+    conn.execute(
+        "UPDATE schedules SET mode='cron' WHERE cron_expr IS NOT NULL AND mode='interval'",
+        [],
+    )
+    .map_err(|e| AppError::Db(e.to_string()))?;
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_meta(version, applied_at) VALUES (11, CAST(strftime('%s','now') AS INTEGER))",
+        [],
+    )
+    .map_err(|e| AppError::Db(e.to_string()))?;
     let v: i64 = conn
         .query_row("SELECT MAX(version) FROM schema_meta", [], |r| r.get(0))
         .map_err(|e| AppError::Db(e.to_string()))?;
@@ -214,7 +273,7 @@ mod tests {
         let v: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_meta", [], |r| r.get(0))
             .expect("查版本");
-        assert_eq!(v, 8, "schema 版本应为 8");
+        assert_eq!(v, SCHEMA_VERSION, "schema 版本应为最新 {}", SCHEMA_VERSION);
     }
 
     /// v6：runs.reject_count 列存在（验收打回计数）。
@@ -225,7 +284,18 @@ mod tests {
         let v: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_meta", [], |r| r.get(0))
             .expect("查版本");
-        assert_eq!(v, 8, "schema 版本应为 8");
+        assert_eq!(v, SCHEMA_VERSION, "schema 版本应为最新 {}", SCHEMA_VERSION);
+    }
+
+    /// v9：tools.description 列存在（工具作用说明，界面展示用）。
+    #[test]
+    fn tools_description_column_ready() {
+        let conn = open_in_memory().expect("迁移");
+        assert!(column_exists(&conn, "tools", "description").expect("查列"), "缺 description 列");
+        let v: i64 = conn
+            .query_row("SELECT MAX(version) FROM schema_meta", [], |r| r.get(0))
+            .expect("查版本");
+        assert_eq!(v, SCHEMA_VERSION, "schema 版本应为最新 {}", SCHEMA_VERSION);
     }
 
     /// owner_decisions 表存在且字段齐全（v0.5 实际放权审计）。

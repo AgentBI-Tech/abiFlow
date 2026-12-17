@@ -320,9 +320,30 @@ pub fn advance(conn: &Connection, run_id: &str, tools: &dyn ToolRunner, llm: &dy
                 let decision = gateway::authorize(&spec, &ctx);
                 match decision {
                     Decision::Deny => {
-                        return Err(AppError::ToolDenied(format!(
-                            "{}（{}）", tool, gateway::deny_reason(&spec, &ctx)
-                        )))
+                        // 该阶段没开的工具跳过而非整轮失败：写清原因到步骤输出，继续下一节点。
+                        let reason = format!(
+                            "阶段 {} 跳过工具 {}：{}",
+                            mode.as_str(),
+                            tool,
+                            gateway::deny_reason(&spec, &ctx)
+                        );
+                        let note = serde_json::json!({ "skipped": true, "reason": reason }).to_string();
+                        store::update_step(conn, &step_id, "skipped", None, Some(&note))?;
+                        skipped.insert(current.clone());
+                        outputs.insert(
+                            current.clone(),
+                            serde_json::json!({ "skipped": true, "reason": reason }),
+                        );
+                        store::update_run_cursor(
+                            conn,
+                            run_id,
+                            Some(&current),
+                            &serde_json::to_string(&outputs).unwrap_or_default(),
+                            &serde_json::to_string(&skipped).unwrap_or_else(|_| "[]".into()),
+                        )?;
+                        current = choose_next(&def, &current, &outputs)?
+                            .ok_or_else(|| AppError::InvalidInput("mcp_tool 跳过后无后继".into()))?;
+                        continue;
                     }
                     Decision::NeedGate | Decision::Allow => {}
                 }
@@ -610,7 +631,28 @@ pub fn resume_after_gate(
         return Ok(run.status);
     }
     store::update_run_status(conn, run_id, "running", None, None)?;
-    advance(conn, run_id, tools, llm)
+    match advance(conn, run_id, tools, llm) {
+        Ok(s) => Ok(s),
+        Err(e) => {
+            // 推进失败不能只打印到后台日志：写进 run.note，并留一个可裁决的 error 门，
+            // 让用户在界面上看到原因、能再批准或直接跳过，避免 run 卡在 running 死循环。
+            let msg = format!("推进失败：{}", e);
+            store::append_run_note(conn, run_id, &msg)?;
+            let has_pending = store::list_gates(conn, true)?
+                .iter().any(|g| g.run_id == run_id);
+            if !has_pending {
+                let sid = run.current_node.as_deref()
+                    .and_then(|n| store::step_id_for_node(conn, run_id, n).ok().flatten());
+                if let Some(sid) = sid {
+                    store::update_step(conn, &sid, "wait_human", None, None)?;
+                    let payload = serde_json::json!({ "error": e.to_string() }).to_string();
+                    store::insert_gate(conn, run_id, &sid, "error", &msg, Some(&payload))?;
+                }
+            }
+            store::update_run_status(conn, run_id, "wait_human", None, Some(&msg))?;
+            Ok("wait_human".into())
+        }
+    }
 }
 
 /// 打回第 1 轮后的重试：清空本轮验收留痕、游标回退到起点重跑一遍（不重置 reject_count，
@@ -779,6 +821,56 @@ pub fn control(
             }
             advance(conn, run_id, tools, llm)
         }
+        "skip_step" => {
+            if matches!(run.status.as_str(), "done" | "failed" | "cancelled") {
+                return Err(AppError::InvalidInput("终态 run 不可跳过".into()));
+            }
+            let def: SopDefinition = serde_json::from_str(
+                run.definition_snapshot.as_deref()
+                    .ok_or_else(|| AppError::InvalidInput("run 缺定义快照".into()))?,
+            )
+            .map_err(|e| AppError::InvalidInput(format!("定义快照非法：{}", e)))?;
+            let current = run.current_node.as_deref()
+                .ok_or_else(|| AppError::InvalidInput("run 无当前节点，无法跳过".into()))?;
+            let node = def.node(current)
+                .ok_or_else(|| AppError::InvalidInput(format!("节点不存在：{}", current)))?;
+
+            // 先裁决掉该 run 的所有 pending gate，避免 advance 的 wait_human 不变量挡住。
+            for g in store::list_gates(conn, true)? {
+                if g.run_id == run_id {
+                    store::decide_gate(conn, &g.id, "approve", Some("人工跳过"))?;
+                }
+            }
+            if let Some(sid) = store::step_id_for_node(conn, run_id, current)? {
+                store::update_step(conn, &sid, "done", None, None)?;
+            }
+            // 验收节点：清掉此前失败的评审留痕，写 human 通过的留痕，
+            // 保证 End 以 pass 完成而不是 partial（否则旧失败记录仍会让 all_pass=false）。
+            if node.node_type == NodeType::Acceptance {
+                store::clear_acceptance(conn, run_id)?;
+                let criteria = node.config.get("criteria")
+                    .and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                let exprs: Vec<String> = if criteria.is_empty() {
+                    vec!["验收".into()]
+                } else {
+                    criteria.iter().map(|c| {
+                        c.as_str().map(|s| s.to_string())
+                            .or_else(|| c.get("criterion").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                            .unwrap_or_else(|| c.to_string())
+                    }).collect()
+                };
+                for expr in exprs {
+                    store::insert_acceptance(conn, run_id, &expr, true, "human", Some("人工跳过验收"))?;
+                }
+            }
+            let outputs: HashMap<String, Value> =
+                serde_json::from_str(&run.outputs_json).unwrap_or_default();
+            let next = choose_next(&def, current, &outputs)?
+                .ok_or_else(|| AppError::InvalidInput("跳过当前步后无后继".into()))?;
+            store::update_run_cursor(conn, run_id, Some(&next), &run.outputs_json, &run.branch_skipped)?;
+            store::update_run_status(conn, run_id, "running", None, Some(note.unwrap_or("人工跳过当前步骤")))?;
+            advance(conn, run_id, tools, llm)
+        }
         _ => Err(AppError::InvalidInput(format!("未知控制动作：{}", action))),
     }
 }
@@ -883,6 +975,7 @@ mod tests {
             id: Some("sop-human".into()), name: "转人工".into(),
             trigger_json: "{}".into(), risk: "low".into(), owner_policy: "agent".into(),
             definition: def, expect_version: None,
+            description: None,
         };
         store::upsert_sop(&c, &p).unwrap();
         // 注册工具（gateway 需已知工具才能放行）
@@ -960,10 +1053,51 @@ mod tests {
             owner_policy: "human".into(),
             definition: def,
             expect_version: None,
+            description: None,
         };
         store::upsert_sop(&c, &p).unwrap();
         let run_id = start_run(&c, "sop-high", "build", "manual", &json!({}), &DemoTools, &MockProvider).unwrap();
         assert_eq!(store::get_run(&c, &run_id).unwrap().status, "wait_human", "高风险必须先过人工门");
+    }
+
+    #[test]
+    fn ungranted_tool_is_skipped_with_reason() {
+        let c = setup();
+        // 未授权工具：在该阶段跑应跳过并记录原因，不整轮失败。
+        store::upsert_tool(
+            &c, "demo:ungranted", "demo", "demo", "未授权工具", "low",
+            &json!({"plane":"public","read_only":false}).to_string(), true,
+        ).unwrap();
+        let def = json!({
+            "version":1,
+            "nodes":[
+                {"id":"n0","type":"start","config":{}},
+                {"id":"n1","type":"mcp_tool","config":{"tool":"demo:ungranted","args":{}}},
+                {"id":"n2","type":"end","config":{}}
+            ],
+            "edges":[{"from":"n0","to":"n1"},{"from":"n1","to":"n2"}]
+        });
+        let p = crate::models::SopUpsertPayload {
+            id: Some("sop-skip".into()),
+            name: "跳过验证".into(),
+            trigger_json: "{}".into(),
+            risk: "low".into(),
+            owner_policy: "agent".into(),
+            definition: def,
+            expect_version: None,
+            description: None,
+        };
+        store::upsert_sop(&c, &p).unwrap();
+        let run_id = start_run(&c, "sop-skip", "plan", "manual", &json!({}), &DemoTools, &MockProvider).unwrap();
+        assert_ne!(store::get_run(&c, &run_id).unwrap().status, "failed", "未授权工具不应让整轮失败");
+        let steps = store::list_steps(&c, &run_id).unwrap();
+        let step = steps.iter().find(|s| s.node_id.as_deref() == Some("n1")).unwrap();
+        assert_eq!(step.status, "skipped", "该步应标记为跳过");
+        let note = step.output_json.as_deref().unwrap_or("");
+        assert!(
+            note.contains("跳过") && note.contains("授权"),
+            "跳过原因（可读中文）应写入步骤输出供前端显示，实得：{}", note
+        );
     }
 
     #[test]
@@ -1025,6 +1159,7 @@ mod agent_step_llm_tests {
             id: Some("sop-agent".into()), name: "agent 推理".into(),
             trigger_json: "{}".into(), risk: "low".into(), owner_policy: "agent".into(),
             definition: def, expect_version: None,
+            description: None,
         };
         store::upsert_sop(&c, &p).unwrap();
         let run_id = start_run(&c, "sop-agent", "build", "manual", &json!({}), &DemoTools, &spy).unwrap();
@@ -1159,6 +1294,7 @@ mod sop_parse_tests {
             id: Some("sop-reject".into()), name: "打回测试".into(),
             trigger_json: "{}".into(), risk: "low".into(), owner_policy: "agent".into(),
             definition: def, expect_version: None,
+            description: None,
         };
         store::upsert_sop(c, &p).unwrap();
     }
@@ -1261,6 +1397,7 @@ mod sop_parse_tests {
             id: Some("sop-breaker".into()), name: "熔断测试".into(),
             trigger_json: "{}".into(), risk: "low".into(), owner_policy: "agent".into(),
             definition: def, expect_version: None,
+            description: None,
         };
         store::upsert_sop(c, &p).unwrap();
     }
@@ -1360,6 +1497,7 @@ mod sop_parse_tests {
             id: Some("sop-control".into()), name: "干预测试".into(),
             trigger_json: "{}".into(), risk: "low".into(), owner_policy: "agent".into(),
             definition: def, expect_version: None,
+            description: None,
         };
         store::upsert_sop(c, &p).unwrap();
     }
@@ -1445,5 +1583,55 @@ mod sop_parse_tests {
         let before_val: serde_json::Value = serde_json::from_str(&before.outputs_json).unwrap();
         let after_val: serde_json::Value = serde_json::from_str(&after.outputs_json).unwrap();
         assert_eq!(after_val, before_val, "改路径不改产物（上下文保留）");
+    }
+
+    #[test]
+    fn resume_error_surfaces_note_and_error_gate() {
+        let c = db::open_in_memory().unwrap();
+        let run_id = running_run(&c);
+        // 让验收节点无后继：advance 必报「acceptance 无后继」，无需 LLM。
+        let def = json!({
+            "version": 1,
+            "nodes": [
+                {"id":"n0","type":"start","config":{}},
+                {"id":"n2","type":"acceptance","config":{"criteria":[]}}
+            ],
+            "edges": [{"from":"n0","to":"n2"}]
+        });
+        c.execute(
+            "UPDATE runs SET definition_snapshot=?1, current_node='n2', status='wait_human' WHERE id=?2",
+            params![def.to_string(), run_id],
+        ).unwrap();
+        let sid = store::step_id_for_node(&c, &run_id, "n2").unwrap().unwrap();
+        let gid = {
+            store::insert_gate(&c, &run_id, &sid, "pause", "暂停测试", None).unwrap();
+            store::list_gates(&c, true).unwrap()[0].id.clone()
+        };
+        store::decide_gate(&c, &gid, "approve", None).unwrap();
+
+        let s = resume_after_gate(&c, &run_id, &DemoTools, &MockProvider).unwrap();
+        assert_eq!(s, "wait_human", "推进失败应回到 wait_human 而不是卡在 running");
+        let run = store::get_run(&c, &run_id).unwrap();
+        assert_eq!(run.status, "wait_human");
+        let note = run.note.clone().unwrap_or_default();
+        assert!(note.contains("推进失败"), "失败原因应写进 run.note：{}", note);
+        let gates = store::list_gates(&c, true).unwrap();
+        assert!(gates.iter().any(|g| g.run_id == run_id && g.reason == "error"), "应留一个可裁决的 error 门");
+    }
+
+    #[test]
+    fn skip_acceptance_completes_run_as_pass_with_human_trace() {
+        let c = db::open_in_memory().unwrap();
+        install_reject_sop(&c);
+        let run_id = start_run(&c, "sop-reject", "build", "manual", &json!({}), &DemoTools, &MockProvider).unwrap();
+        assert_eq!(store::get_run(&c, &run_id).unwrap().status, "rejected", "基线：验收不过被打回");
+
+        let s = control(&c, &run_id, "skip_step", None, Some("人工跳过验收"), &DemoTools, &MockProvider).unwrap();
+        assert_eq!(s, "done", "跳过验收后应完成");
+        let run = store::get_run(&c, &run_id).unwrap();
+        assert_eq!(run.status, "done");
+        assert_eq!(run.verdict.as_deref(), Some("pass"), "写了 human 通过记录应以 pass 完成");
+        let acc = store::list_acceptance(&c, &run_id).unwrap();
+        assert!(acc.iter().any(|a| a.checked_by == "human"), "跳过验收须留 human 通过痕迹");
     }
 }

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use serde_json::json;
@@ -10,7 +11,7 @@ use crate::domain::executor::{self};
 use crate::domain::examples;
 use crate::domain::experience;
 use crate::domain::template_reuse;
-use crate::domain::gateway::Mode;
+use crate::domain::gateway::{self, Mode};
 use crate::domain::scheduler;
 use crate::domain::sop::SopDefinition;
 use crate::infra::{app_config, db, runner, store, template_zip, tool_engine, tool_engine::ToolEngine};
@@ -230,17 +231,39 @@ pub fn schedule_set(app: tauri::AppHandle, payload: ScheduleSetPayload) -> AppRe
     if !payload.enabled {
         return store::remove_schedule(&conn, &payload.sop_id);
     }
-    if let Some(expr) = payload.cron_expr.as_deref() {
-        if expr.trim().is_empty() {
-            return Err(AppError::InvalidInput("cron 表达式不得为空".into()));
+    // mode 缺省：有 cron_expr 走 cron，否则 interval（兼容旧调用）。
+    let mode = payload.mode.clone().unwrap_or_else(|| {
+        if payload.cron_expr.is_some() { "cron".to_string() } else { "interval".to_string() }
+    });
+    match mode.as_str() {
+        "once" => {
+            let run_at = payload.run_at.ok_or_else(|| AppError::InvalidInput("定时运行须指定目标时间".into()))?;
+            if run_at <= now_secs() {
+                return Err(AppError::InvalidInput("目标时间须晚于当前时间".into()));
+            }
+            store::upsert_once_schedule(&conn, &payload.sop_id, run_at)
         }
-        // 先校验表达式合法性，再算首次触发时间，避免非法表达式落库。
-        let cron = crate::domain::cron::CronExpr::parse(expr)?;
-        let next = cron.next_after(now_secs())?;
-        store::upsert_cron_schedule(&conn, &payload.sop_id, cron.raw.as_str(), next)
-    } else {
-        let secs = payload.interval_secs.unwrap_or(3600).max(1);
-        store::upsert_schedule(&conn, &payload.sop_id, secs)
+        "date" => {
+            let date = payload.record_date.as_deref().ok_or_else(|| AppError::InvalidInput("仅记日期须指定日期".into()))?;
+            if chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_err() {
+                return Err(AppError::InvalidInput("日期格式须为 yyyy-mm-dd".into()));
+            }
+            store::upsert_date_schedule(&conn, &payload.sop_id, date)
+        }
+        "cron" => {
+            let expr = payload.cron_expr.as_deref().ok_or_else(|| AppError::InvalidInput("cron 表达式不得为空".into()))?;
+            if expr.trim().is_empty() {
+                return Err(AppError::InvalidInput("cron 表达式不得为空".into()));
+            }
+            // 先校验表达式合法性，再算首次触发时间，避免非法表达式落库。
+            let cron = crate::domain::cron::CronExpr::parse(expr)?;
+            let next = cron.next_after(now_secs())?;
+            store::upsert_cron_schedule(&conn, &payload.sop_id, cron.raw.as_str(), next)
+        }
+        _ => {
+            let secs = payload.interval_secs.unwrap_or(3600).max(1);
+            store::upsert_schedule(&conn, &payload.sop_id, secs)
+        }
     }
 }
 
@@ -254,7 +277,11 @@ pub fn run_start(
     payload: RunStartPayload,
 ) -> AppResult<RunStartResult> {
     let conn = open_db(&app)?;
-    let mode = payload.mode.as_deref().unwrap_or("build");
+    // 看板每个 SOP 可选本次运行阶段；缺省回退全局（默认 build）。
+    let mode = match payload.mode.as_deref() {
+        Some(s) => Mode::parse(s)?.as_str(),
+        None => gateway::current_mode().as_str(),
+    };
     // 同步只落库创建 run，立即返回 runId；推进交给后台线程，前端可盯着甘特图看色带渐长。
     let run_id = executor::create_run(
         &conn,
@@ -441,7 +468,7 @@ pub fn tool_list(
     let mut out = Vec::with_capacity(specs.len());
     for s in specs {
         let visible = store::tool_visible(&conn, &s.id, &role, mode)?;
-        let (title, server) = store::tool_meta(&conn, &s.id)?;
+        let (title, server, description) = store::tool_meta(&conn, &s.id)?;
         out.push(ToolRow {
             id: s.id.clone(),
             title,
@@ -450,7 +477,9 @@ pub fn tool_list(
             plane: s.plane,
             requires_approval: s.requires_approval,
             irreversible: s.irreversible,
+            read_only: s.read_only,
             visible,
+            description,
         });
     }
     Ok(out)
@@ -478,21 +507,43 @@ pub fn tool_grant_list(app: tauri::AppHandle) -> AppResult<Vec<ToolGrantRow>> {
         .map_err(|e| AppError::Db(e.to_string()))
 }
 
-/// 改授权（需管理员模式；框架阶段不鉴权调用者，仅提供入口，UI 层标管理员）。
+/// 切换全局运行模式（进程级，重启复位 build）。
+#[tauri::command]
+pub fn mode_set(mode: String) -> AppResult<String> {
+    let mode = Mode::parse(&mode)?;
+    gateway::set_current_mode(mode)?;
+    Ok(mode.as_str().to_string())
+}
+
+/// 当前调用方能否管理工具授权（真边界，与 UI 禁用状态一致）。
+#[tauri::command]
+pub fn can_manage_grants(app: tauri::AppHandle) -> AppResult<bool> {
+    let conn = open_db(&app)?;
+    Ok(crate::domain::user::require_admin(&conn).is_ok())
+}
+
+/// 改授权：仅管理员可调用（users 表为空时放行，供首个用户建管理员）。
 #[tauri::command]
 pub fn tool_grant_set(app: tauri::AppHandle, payload: ToolGrantSetPayload) -> AppResult<()> {
     let conn = open_db(&app)?;
+    crate::domain::user::require_admin(&conn)?;
     let mode = Mode::parse(&payload.mode)?;
     store::upsert_tool_grant(&conn, &payload.tool_id, mode, payload.allowed, &payload.planes)
 }
 
 // ---- v0.3 密钥引用（值只进 keystore，不落库不回显）----
 
-/// 只列引用元数据（storage_key/provider/label），绝不返回值。
+/// 只列引用元数据（storage_key/provider/label）与是否已加载，绝不返回值。
+/// loaded 由 keystore 当前持有的 ref_id 集合推断：进程重启后内存清空，值没了，
+/// 但库里的引用仍在——此时全部标记 loaded=false，前端提示「值未加载·需重填」。
 #[tauri::command]
-pub fn credential_list(app: tauri::AppHandle) -> AppResult<Vec<CredentialRef>> {
+pub fn credential_list(
+    app: tauri::AppHandle,
+    ks: tauri::State<'_, AppKeyStore>,
+) -> AppResult<Vec<CredentialRef>> {
     let conn = open_db(&app)?;
-    store::list_credentials(&conn)
+    let loaded: HashSet<String> = ks.0.list()?.into_iter().collect();
+    store::list_credentials(&conn, &loaded)
 }
 
 /// 写值走 keystore（内存传值），DB 只存引用元数据；value 不进库、不进日志、不回显。
@@ -636,6 +687,7 @@ pub fn template_reuse(
         owner_policy: "hybrid".into(),
         definition: new_def,
         expect_version: None,
+        description: None,
     };
     let (id, version) = store::upsert_sop(&conn, &upsert)?;
     Ok(SopUpsertResult { id, version })
@@ -756,10 +808,18 @@ pub fn tool_upsert(app: tauri::AppHandle, payload: ToolDefPayload) -> AppResult<
     let conn = open_db(&app)?;
     let scope = serde_json::to_string(&payload.scope)
         .map_err(|e| AppError::InvalidInput(e.to_string()))?;
-    store::upsert_tool(
+    let description = payload.description.as_deref().unwrap_or("");
+    store::upsert_tool_with_description(
         &conn, &payload.id, &payload.server, &payload.command, &payload.title,
-        &payload.risk, &scope, payload.enabled,
+        &payload.risk, &scope, payload.enabled, description,
     )
+}
+
+/// 读回一个工具的完整定义，供前端「修改」时回填编辑框（scope + 说明 + 标题等）。
+#[tauri::command]
+pub fn tool_get(app: tauri::AppHandle, id: String) -> AppResult<crate::models::ToolDetail> {
+    let conn = open_db(&app)?;
+    store::tool_detail(&conn, &id)
 }
 
 #[tauri::command]
@@ -810,9 +870,14 @@ pub fn run_as_agent(
     ks: tauri::State<'_, AppKeyStore>,
     llmst: tauri::State<'_, AppLlm>,
     sop_id: String,
+    mode: Option<String>,
 ) -> AppResult<RunStartResult> {
     let conn = open_db(&app)?;
-    let run_id = executor::create_run(&conn, &sop_id, "build", "scheduler", &json!({}))?;
+    let mode = match mode.as_deref() {
+        Some(s) => Mode::parse(s)?.as_str(),
+        None => gateway::current_mode().as_str(),
+    };
+    let run_id = executor::create_run(&conn, &sop_id, mode, "scheduler", &json!({}))?;
     runner::spawn_run(db_path(&app)?, run_id.clone(), ks.0.clone(), llmst.0.clone());
     Ok(RunStartResult { run_id })
 }

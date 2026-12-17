@@ -1,0 +1,5 @@
+-- abiFlow schema v11：schedules 新增 mode 与 record_date。
+-- mode: interval（固定间隔，默认）/ cron（5 段表达式）/ once（指定时刻执行一次后删除）/ date（仅记日期，不执行）。
+-- record_date: date 模式记录的 yyyy-mm-dd；其它模式为 NULL。
+-- once 模式的触发时刻复用 next_run_at 列；触发后该行直接删除，不保留历史调度。
+-- 本文件仅作版本记录；实际 ALTER 在 db.rs::migrate 里按列存在性守卫执行（SQLite ALTER 无 IF NOT EXISTS）。

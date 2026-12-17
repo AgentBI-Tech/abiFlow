@@ -415,6 +415,7 @@ mod integration_tests {
             owner_policy: "hybrid".into(),
             definition: def,
             expect_version: None,
+            description: None,
         }).unwrap().0;
 
         // 首跑：human-owned agent_step 必须先过 owner 确认门。

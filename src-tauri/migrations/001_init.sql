@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS sops (
   enabled       INTEGER NOT NULL DEFAULT 1,
   created_at    INTEGER NOT NULL,
   updated_at    INTEGER NOT NULL,
+  description   TEXT NOT NULL DEFAULT '',
   UNIQUE(id, version)
 );
 
@@ -93,7 +94,8 @@ CREATE TABLE IF NOT EXISTS tools (
   risk        TEXT NOT NULL CHECK(risk IN ('low','medium','high')),
   scope_json  TEXT NOT NULL,
   schema_json TEXT,
-  enabled     INTEGER NOT NULL DEFAULT 1
+  enabled     INTEGER NOT NULL DEFAULT 1,
+  description TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS tool_grants (

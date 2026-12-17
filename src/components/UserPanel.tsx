@@ -11,12 +11,16 @@ import {
   userUpdate, userResetPassword, errMessage,
   type UserRow, type CurrentUser,
 } from "../lib/ipc";
+import ComboSelect, { type ComboOption } from "./ComboSelect";
 
 const ROLE_ZH: Record<string, string> = {
   content: "内容", ops: "运营", admin: "管理员", agent: "Agent",
 };
 const roleLabel = (r: string) => L(ROLE_ZH[r] ?? r);
 const ROLES = ["content", "ops", "admin", "agent"];
+const ROLE_OPTIONS: ComboOption[] = ROLES.map((r) => ({ value: r, label: ROLE_ZH[r] }));
+const ADMIN_ONLY_OPTIONS: ComboOption[] = [{ value: "admin", label: ROLE_ZH.admin }];
+const NO_USERS_LABEL = "（暂无用户，请先新建）";
 
 export default function UserPanel({
   onError,
@@ -106,7 +110,7 @@ export default function UserPanel({
         {current && showManage && <span className="pill">{L("当前：")}{current.displayName}（{roleLabel(current.role)}）</span>}
       </div>
       <p className="sub-row">
-        {L("角色决定可见数据面：内容角色看不到进价（cost 面），运营看不到财务面；资金/不可逆动作永远人工审核。")}
+        {L("角色决定可见数据权限：内容角色看不到进价（cost 权限），运营看不到财务权限；资金/不可逆动作永远人工审核。")}
         {L("仅管理员可建/改/删用户。")}
       </p>
 
@@ -145,10 +149,15 @@ export default function UserPanel({
           <div className="stack" data-login-form="1">
             <strong>{L("登录")}</strong>
             <label className="stack">{L("用户（本地账号）")}
-              <select value={loginUser} onChange={(e) => setLoginUser(e.target.value)}>
-                {users.length === 0 && <option value="">{L("（暂无用户，请先新建）")}</option>}
-                {users.map((u) => <option key={u.id} value={u.username}>{u.displayName}（@{u.username}）</option>)}
-              </select>
+              <ComboSelect
+                options={users.length === 0
+                  ? [{ value: "", label: NO_USERS_LABEL }]
+                  : users.map((u) => ({ value: u.username, label: `${u.displayName}（@${u.username}）`, translate: false as const }))}
+                value={loginUser}
+                onChange={setLoginUser}
+                triggerClassName="combo-trigger form"
+                menuWidth={260}
+              />
             </label>
             <label className="stack">{L("密码")}
               <input type="password" value={loginPw} onChange={(e) => setLoginPw(e.target.value)} placeholder={L("登录密码")} />
@@ -184,13 +193,14 @@ export default function UserPanel({
                       <input value={eu.displayName} onChange={(e) => setEu({ ...eu, displayName: e.target.value })} />
                     </label>
                     <label className="stack">{L("角色")}{u.role === "admin" && users.filter((x) => x.role === "admin").length <= 1 ? L("（唯一管理员不可降级）") : ""}
-                      <select
+                      <ComboSelect
+                        options={ROLE_OPTIONS}
                         value={eu.role}
                         disabled={u.role === "admin" && users.filter((x) => x.role === "admin").length <= 1}
-                        onChange={(e) => setEu({ ...eu, role: e.target.value })}
-                      >
-                        {ROLES.map((r) => <option key={r} value={r}>{roleLabel(r)}</option>)}
-                      </select>
+                        onChange={(v) => setEu({ ...eu, role: v })}
+                        triggerClassName="combo-trigger form"
+                        menuWidth={160}
+                      />
                     </label>
                     <label className="stack">{L("重置密码（留空不改）")}
                       <input type="password" value={eu.newPassword} onChange={(e) => setEu({ ...eu, newPassword: e.target.value })} placeholder={L("留空则不改密码")} />
@@ -216,13 +226,14 @@ export default function UserPanel({
                 <input value={nu.displayName} onChange={(e) => setNu({ ...nu, displayName: e.target.value })} placeholder={L("选填，默认同用户名")} />
               </label>
               <label className="stack">{L("角色")}{users.length === 0 ? L("（首个用户强制管理员）") : ""}
-                <select
+                <ComboSelect
+                  options={users.length === 0 ? ADMIN_ONLY_OPTIONS : ROLE_OPTIONS}
                   value={users.length === 0 ? "admin" : nu.role}
                   disabled={users.length === 0}
-                  onChange={(e) => setNu({ ...nu, role: e.target.value })}
-                >
-                  {(users.length === 0 ? ["admin"] : ROLES).map((r) => <option key={r} value={r}>{roleLabel(r)}</option>)}
-                </select>
+                  onChange={(v) => setNu({ ...nu, role: v })}
+                  triggerClassName="combo-trigger form"
+                  menuWidth={160}
+                />
               </label>
               <label className="stack">{L("密码")}
                 <input type="password" value={nu.password} onChange={(e) => setNu({ ...nu, password: e.target.value })} placeholder={L("登录密码")} />

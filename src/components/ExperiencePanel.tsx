@@ -1,5 +1,6 @@
 import { L } from "../lib/i18n";
 import { useEffect, useState } from "react";
+import { Camera, Layers, Pencil, TrendingUp, Scale, BarChart3, ArrowRight, type LucideIcon } from "lucide-react";
 import {
   correctionAdd,
   delegationDemoInstall,
@@ -23,6 +24,11 @@ import {
   type TemplateRow,
   type UpgradeCandidate,
 } from "../lib/ipc";
+import ComboSelect from "./ComboSelect";
+
+const SELECT_DONE_RUN_LABEL = "选一条已完成的运行";
+const SELECT_RUN_LABEL = "选一条运行";
+const SELECT_STEP_LABEL = "选 human-owned 步骤";
 
 function bytesToBase64(bytes: number[]): string {
   let s = "";
@@ -33,6 +39,21 @@ function base64ToBytes(b64: string): number[] {
   const s = atob(b64.trim());
   return Array.from(s, (c) => c.charCodeAt(0));
 }
+
+// 经验沉淀主线：两条线、六个步骤，点步骤滚动定位到对应区块。中文进字典（动态 L 源串）。
+type FlowStep = { id: string; label: string; icon: LucideIcon };
+const FLOW_LINES: { key: string; label: string; color: string; steps: FlowStep[] }[] = [
+  { key: "reuse", label: "经验复用", color: "#2563eb", steps: [
+    { id: "xp-capture", label: "捕获模板", icon: Camera },
+    { id: "xp-templates", label: "模板库·复用", icon: Layers },
+  ] },
+  { key: "delegate", label: "放权学习", color: "#0d9488", steps: [
+    { id: "xp-correction", label: "记录修正", icon: Pencil },
+    { id: "xp-candidates", label: "升级候选", icon: TrendingUp },
+    { id: "xp-decisions", label: "放权决策", icon: Scale },
+    { id: "xp-report", label: "效率报表", icon: BarChart3 },
+  ] },
+];
 
 export default function ExperiencePanel({ onError }: { onError: (s: string) => void }) {
   const [templates, setTemplates] = useState<TemplateRow[]>([]);
@@ -56,6 +77,11 @@ export default function ExperiencePanel({ onError }: { onError: (s: string) => v
   const [reuseNames, setReuseNames] = useState<string[]>([]);
   const [reuseValues, setReuseValues] = useState<Record<string, string>>({});
   const [reuseName, setReuseName] = useState("");
+  const [activeFlow, setActiveFlow] = useState("");
+  const gotoFlow = (id: string) => {
+    setActiveFlow(id);
+    document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
 
   const load = async () => {
     try {
@@ -101,22 +127,51 @@ export default function ExperiencePanel({ onError }: { onError: (s: string) => v
   const doneRuns = runs.filter((r) => r.status === "done");
 
   return (
-    <>
-      <section className="card">
+    <div className="stack">
+      <section className="card flow-bar" data-testid="flow-bar">
+        <h2>{L("使用流程")}</h2>
+        <p className="sub-row">{L("两条主线：把跑通的 SOP 沉淀为模板复用；把人的修正逐步变成 Agent 的自主能力。点步骤跳到对应区块。")}</p>
+        {FLOW_LINES.map((line) => (
+          <div className="flow-line" key={line.key} style={{ ["--flow-color" as string]: line.color }}>
+            <span className="flow-line-label">{L(line.label)}</span>
+            <div className="flow-steps">
+              {line.steps.map((s, i) => {
+                const Icon = s.icon;
+                return (
+                  <span className="flow-step-wrap" key={s.id}>
+                    <button className={`flow-step${activeFlow === s.id ? " on" : ""}`} data-testid={`flow-step-${s.id}`}
+                      onClick={() => gotoFlow(s.id)}>
+                      <Icon size={16} strokeWidth={2} />{L(s.label)}
+                    </button>
+                    {i < line.steps.length - 1 && <ArrowRight size={16} className="flow-arrow" />}
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </section>
+
+      <div className="flow-group" data-testid="group-reuse">
+        <h2 className="flow-group-title" style={{ color: "#2563eb" }}>{L("经验复用")}</h2>
+        <section className="card" id="xp-capture">
         <h2>{L("从运行捕获经验模板")}</h2>
         <p className="sub-row">{L("仅「实测通过（verdict=通过）」的运行捕获的模板 validated=1，才可导入复用。")}</p>
         <div className="row">
-          <select value={selRun} onChange={(e) => setSelRun(e.target.value)}>
-            <option value="">{L("选一条已完成的运行")}</option>
-            {doneRuns.map((r) => <option key={r.id} value={r.id}>{r.id} · {r.verdict ?? "—"}</option>)}
-          </select>
+          <ComboSelect
+            options={[{ value: "", label: SELECT_DONE_RUN_LABEL }, ...doneRuns.map((r) => ({ value: r.id, label: `${r.id} · ${r.verdict ?? "—"}`, translate: false as const }))]}
+            value={selRun}
+            onChange={setSelRun}
+            triggerClassName="combo-trigger form"
+            menuWidth={280}
+          />
           <input placeholder={L("模板名")} value={tplName} onChange={(e) => setTplName(e.target.value)} />
           <button disabled={!!busy || !selRun || !tplName} onClick={() => act(L("捕获"), () =>
             templateCreate(selRun, tplName, null))}>{L("捕获为模板")}</button>
         </div>
       </section>
 
-      <section className="card">
+      <section className="card" id="xp-templates">
         <h2>{L("模板库")} <span className="count">{templates.length}</span></h2>
         <ul className="list">
           {templates.map((t) => (
@@ -176,7 +231,11 @@ export default function ExperiencePanel({ onError }: { onError: (s: string) => v
         </div>
       </section>
 
-      <section className="card">
+      </div>{/* /flow-group reuse */}
+
+      <div className="flow-group" data-testid="group-delegate">
+        <h2 className="flow-group-title" style={{ color: "#0d9488" }}>{L("放权学习")}</h2>
+        <section className="card" id="xp-correction">
         <h2>{L("记录人工修正")}</h2>
         <p className="sub-row">{L("对 human-owned 的 Agent 步记录「原输出 vs 修正后」；累积到阈值才会出现升级候选。结构人工门不可放权。")}</p>
         <div className="row" style={{ marginBottom: 8 }}>
@@ -185,16 +244,26 @@ export default function ExperiencePanel({ onError }: { onError: (s: string) => v
           </button>
         </div>
         <div className="row">
-          <select value={corrRun} onChange={(e) => setCorrRun(e.target.value)}>
-            <option value="">{L("选一条运行")}</option>
-            {runs.map((r) => <option key={r.id} value={r.id}>{r.id} · {r.status}</option>)}
-          </select>
-          <select value={corrStep} onChange={(e) => setCorrStep(e.target.value)} disabled={!detail}>
-            <option value="">{L("选 human-owned 步骤")}</option>
-            {(detail?.steps ?? [])
-              .filter((s) => s.owner === "human" && ["agent_step", "mcp_tool"].includes(s.nodeType))
-              .map((s) => <option key={s.id} value={s.id}>{s.nodeType} · {s.nodeId ?? s.id}</option>)}
-          </select>
+          <ComboSelect
+            options={[{ value: "", label: SELECT_RUN_LABEL }, ...runs.map((r) => ({ value: r.id, label: `${r.id} · ${r.status}`, translate: false as const }))]}
+            value={corrRun}
+            onChange={setCorrRun}
+            triggerClassName="combo-trigger form"
+            menuWidth={280}
+          />
+          <ComboSelect
+            options={[
+              { value: "", label: SELECT_STEP_LABEL },
+              ...(detail?.steps ?? [])
+                .filter((s) => s.owner === "human" && ["agent_step", "mcp_tool"].includes(s.nodeType))
+                .map((s) => ({ value: s.id, label: `${s.nodeType} · ${s.nodeId ?? s.id}`, translate: false as const })),
+            ]}
+            value={corrStep}
+            onChange={setCorrStep}
+            disabled={!detail}
+            triggerClassName="combo-trigger form"
+            menuWidth={280}
+          />
         </div>
         <div className="row" style={{ marginTop: 8 }}>
           <input className="wide" placeholder={L("原输出 JSON")} value={corrOriginal} onChange={(e) => setCorrOriginal(e.target.value)} />
@@ -209,7 +278,7 @@ export default function ExperiencePanel({ onError }: { onError: (s: string) => v
         </div>
       </section>
 
-      <section className="card">
+        <section className="card" id="xp-candidates">
         <h2>{L("owner 升级候选")} <span className="count">{candidates.length}</span></h2>
         <p className="sub-row">{L("人工修正累积达阈值只产生候选；确认后真正把该节点的 owner 改为 agent（SOP 版本递增），后续运行不再停人工门。资金/不可逆动作永不升级。")}</p>
         <ul className="list">
@@ -234,7 +303,7 @@ export default function ExperiencePanel({ onError }: { onError: (s: string) => v
         </ul>
       </section>
 
-      <section className="card">
+        <section className="card" id="xp-decisions">
         <h2>{L("放权决策记录")} <span className="count">{decisions.length}</span></h2>
         <ul className="list">
           {decisions.map((d) => (
@@ -254,7 +323,7 @@ export default function ExperiencePanel({ onError }: { onError: (s: string) => v
         </ul>
       </section>
 
-      <section className="card">
+        <section className="card" id="xp-report">
         <h2>{L("效率报表")}</h2>
         {!report ? <p className="empty">{L("加载中…")}</p> : (
           <dl className="info">
@@ -266,7 +335,8 @@ export default function ExperiencePanel({ onError }: { onError: (s: string) => v
             <div><dt>{L("口径")}</dt><dd>{report.savedStepsNote}</dd></div>
           </dl>
         )}
-      </section>
-    </>
+        </section>
+      </div>{/* /flow-group delegate */}
+    </div>
   );
 }

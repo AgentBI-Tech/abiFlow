@@ -99,6 +99,8 @@ pub struct SopRow {
     pub created_at: i64,
     pub updated_at: i64,
     pub definition: String,
+    /// 人写的 SOP 作用说明（界面展示用；执行真相仍在 definition AST）。
+    pub description: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -184,8 +186,14 @@ pub struct ScheduleInfo {
     pub last_run_at: Option<i64>,
     pub status: String,
     pub interval_secs: i64,
-    /// 标准 5 段 cron 表达式；None = 旧的 interval 间隔模式。
+    /// 标准 5 段 cron 表达式；None = 非 cron 模式。
     pub cron_expr: Option<String>,
+    /// interval / cron / once / date。
+    pub mode: String,
+    /// once 模式的触发时刻（秒）；从 next_run_at 列读出，前端别名 runAt。
+    pub run_at: Option<i64>,
+    /// date 模式记录的 yyyy-mm-dd。
+    pub record_date: Option<String>,
 }
 
 // ---- v0.2 基础看板：日/周 + 按 SOP / 分类聚合（纯本地事实，不跨店比绝对值）----
@@ -250,6 +258,9 @@ pub struct SopUpsertPayload {
     pub owner_policy: String,
     pub definition: Value,
     pub expect_version: Option<i32>,
+    /// 人写的 SOP 作用说明（界面展示用，可空）。
+    #[serde(default)]
+    pub description: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -295,6 +306,7 @@ pub struct DueSchedule {
     pub sop_id: String,
     pub interval_secs: i64,
     pub cron_expr: Option<String>,
+    pub mode: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -305,6 +317,12 @@ pub struct ScheduleSetPayload {
     pub interval_secs: Option<i64>,
     /// 设了 cron 表达式则走 cron 模式（与 interval_secs 二选一，cron 优先）。
     pub cron_expr: Option<String>,
+    /// 不传则按 cron_expr 推断：有值 cron、无值 interval。
+    pub mode: Option<String>,
+    /// once 模式：触发时刻（秒）。
+    pub run_at: Option<i64>,
+    /// date 模式：yyyy-mm-dd。
+    pub record_date: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -326,8 +344,12 @@ pub struct ToolRow {
     pub plane: String,
     pub requires_approval: bool,
     pub irreversible: bool,
+    /// 是否只读工具（决定 plan/review 能否用）；来自 scope_json.read_only。
+    pub read_only: bool,
     /// 当前角色/模式下的可见性（tool_list 按 role+mode 过滤后填充）。
     pub visible: bool,
+    /// 人写的工具作用说明（界面展示用；执行真相仍在 scope_json）。
+    pub description: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -346,6 +368,8 @@ pub struct CredentialRef {
     pub storage_key: String,
     pub provider: String,
     pub label: Option<String>,
+    /// 值是否在当前进程 keystore 中（只回引用，不回值）。重启后内存清空，所有引用都会变成 false。
+    pub loaded: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -493,6 +517,23 @@ pub struct ToolDefPayload {
     /// 完整工具配置 JSON：{kind, method, url, headers?, query?, body?, timeout_s?, plane?, read_only?}
     pub scope: Value,
     pub enabled: bool,
+    /// 人写的工具作用说明（界面展示用，可空）。
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+/// tool_get 的出参：编辑工具时读回完整定义（scope 用于回填编辑框）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolDetail {
+    pub id: String,
+    pub title: String,
+    pub risk: String,
+    pub server: String,
+    pub command: String,
+    pub scope: Value,
+    pub enabled: bool,
+    pub description: String,
 }
 
 // ---- 命令出参 ----

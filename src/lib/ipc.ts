@@ -13,6 +13,7 @@ export type SopRow = {
   createdAt: number;
   updatedAt: number;
   definition: string;
+  description: string;
 };
 
 export type RunRow = {
@@ -86,6 +87,12 @@ export type ScheduleInfo = {
   status: string;
   intervalSecs: number;
   cronExpr: string | null;
+  /** interval / cron / once / date */
+  mode: string;
+  /** once 模式的目标时刻（秒），与 nextRunAt 同值 */
+  runAt: number | null;
+  /** date 模式记录的 yyyy-mm-dd */
+  recordDate: string | null;
 };
 
 export type BoardPeriodStats = {
@@ -138,7 +145,9 @@ export type ToolRow = {
   plane: string;
   requiresApproval: boolean;
   irreversible: boolean;
+  readOnly: boolean;
   visible: boolean;
+  description: string;
 };
 
 export type ToolGrantRow = {
@@ -153,6 +162,7 @@ export type CredentialRef = {
   storageKey: string;
   provider: string;
   label: string | null;
+  loaded: boolean;
 };
 
 export type TemplateRow = {
@@ -221,8 +231,18 @@ export function dashboardGet(): Promise<DashboardData> {
 export function runGet(runId: string): Promise<RunDetail> {
   return invoke("run_get", { runId });
 }
-export function runStart(sopId: string, input?: unknown): Promise<{ runId: string }> {
-  return invoke("run_start", { payload: { sopId, mode: "build", input: input ?? {} } });
+export function runStart(sopId: string, mode: string, input?: unknown): Promise<{ runId: string }> {
+  return invoke("run_start", { payload: { sopId, mode, input: input ?? {} } });
+}
+
+/** 切换全局运行模式（plan / build / review）。 */
+export function modeSet(mode: string): Promise<string> {
+  return invoke("mode_set", { mode });
+}
+
+/** 当前用户能否管理工具授权（后端真边界）。 */
+export function canManageGrants(): Promise<boolean> {
+  return invoke("can_manage_grants");
 }
 export function runList(sopId?: string, status?: string, limit?: number): Promise<RunRow[]> {
   return invoke("run_list", { sopId: sopId ?? null, status: status ?? null, limit: limit ?? 30 });
@@ -249,11 +269,22 @@ export function schedulerTick(): Promise<SchedulerTickResult> {
 export function emitEvent(eventType: string, payloadJson?: string): Promise<void> {
   return invoke("emit_event", { eventType, payloadJson: payloadJson ?? null });
 }
-export function scheduleSet(sopId: string, enabled: boolean, intervalSecs: number, cronExpr?: string | null): Promise<void> {
-  return invoke("schedule_set", { payload: { sopId, enabled, intervalSecs, cronExpr: cronExpr ?? null } });
+export function scheduleSet(
+  sopId: string,
+  enabled: boolean,
+  intervalSecs: number,
+  cronExpr?: string | null,
+  extra?: { mode?: string; runAt?: number | null; recordDate?: string | null },
+): Promise<void> {
+  return invoke("schedule_set", {
+    payload: {
+      sopId, enabled, intervalSecs, cronExpr: cronExpr ?? null,
+      mode: extra?.mode ?? null, runAt: extra?.runAt ?? null, recordDate: extra?.recordDate ?? null,
+    },
+  });
 }
-export function runAsAgent(sopId: string): Promise<{ runId: string }> {
-  return invoke("run_as_agent", { sopId });
+export function runAsAgent(sopId: string, mode: string): Promise<{ runId: string }> {
+  return invoke("run_as_agent", { sopId, mode });
 }
 export function demoInstall(): Promise<string> {
   return invoke("demo_install");
@@ -269,6 +300,7 @@ export function sopUpsert(p: {
   ownerPolicy: string;
   definition: Record<string, unknown>;
   expectVersion?: number;
+  description?: string;
 }): Promise<{ id: string; version: number }> {
   return invoke("sop_upsert", { payload: p });
 }
@@ -346,9 +378,23 @@ export type ToolDefPayload = {
   command: string;
   scope: Record<string, unknown>;
   enabled: boolean;
+  description?: string | null;
+};
+export type ToolDetail = {
+  id: string;
+  title: string;
+  risk: string;
+  server: string;
+  command: string;
+  scope: Record<string, unknown>;
+  enabled: boolean;
+  description: string;
 };
 export function toolUpsert(p: ToolDefPayload): Promise<void> {
   return invoke("tool_upsert", { payload: p });
+}
+export function toolGet(id: string): Promise<ToolDetail> {
+  return invoke("tool_get", { id });
 }
 export function toolRemove(id: string): Promise<void> {
   return invoke("tool_remove", { id });
