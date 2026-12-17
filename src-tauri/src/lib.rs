@@ -93,6 +93,8 @@ pub fn run() {
             commands::execution::builtin_tools_install,
             commands::execution::config_get,
             commands::execution::config_set,
+            commands::execution::llm_config_get,
+            commands::execution::llm_config_set,
             commands::execution::mcp_server_list,
             commands::execution::mcp_server_add,
             commands::execution::mcp_server_remove,

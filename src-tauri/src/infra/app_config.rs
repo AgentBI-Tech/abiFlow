@@ -130,12 +130,15 @@ pub fn secrets_env_path_display() -> String {
     secrets_env_path().map(|p| p.display().to_string()).unwrap_or_default()
 }
 
-/// 追加/更新 secrets.env 里的键（原子写，600 权限）。只接受「大写下划线」的变量名，
+/// env 文件通用写入：读旧表 → 校验键名 → 删除指定键 → 插入新值 → 原子写（600）。
 /// 值不校验、不回显、不进日志。返回实际写入的键名列表（不含值）。
-pub fn upsert_secrets_env(entries: &[(String, String)]) -> AppResult<Vec<String>> {
-    let path = secrets_env_path()?;
+fn write_env_file(
+    path: &Path,
+    entries: &[(String, String)],
+    removals: &[String],
+) -> AppResult<Vec<String>> {
     let mut vars: BTreeMap<String, String> = BTreeMap::new();
-    if let Ok(text) = std::fs::read_to_string(&path) {
+    if let Ok(text) = std::fs::read_to_string(path) {
         for line in text.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') { continue; }
@@ -144,9 +147,17 @@ pub fn upsert_secrets_env(entries: &[(String, String)]) -> AppResult<Vec<String>
             }
         }
     }
+    let valid_name = |k: &str| !k.is_empty()
+        && k.chars().all(|c| c.is_ascii_uppercase() || c == '_' || c.is_ascii_digit());
+    for k in removals {
+        if !valid_name(k) {
+            return Err(AppError::InvalidInput(format!("非法的环境变量名：{}", k)));
+        }
+        vars.remove(k);
+    }
     let mut written = Vec::new();
     for (k, v) in entries {
-        if k.is_empty() || !k.chars().all(|c| c.is_ascii_uppercase() || c == '_' || c.is_ascii_digit()) {
+        if !valid_name(k) {
             return Err(AppError::InvalidInput(format!("非法的环境变量名：{}", k)));
         }
         vars.insert(k.clone(), v.clone());
@@ -163,8 +174,35 @@ pub fn upsert_secrets_env(entries: &[(String, String)]) -> AppResult<Vec<String>
         f.write_all(out.as_bytes()).map_err(|e| AppError::Db(e.to_string()))?;
         f.sync_all().map_err(|e| AppError::Db(e.to_string()))?;
     }
-    std::fs::rename(&tmp, &path).map_err(|e| AppError::Db(e.to_string()))?;
+    std::fs::rename(&tmp, path).map_err(|e| AppError::Db(e.to_string()))?;
     Ok(written)
+}
+
+/// 追加/更新 secrets.env 里的键（原子写，600 权限），返回键名列表（不含值）。
+pub fn upsert_secrets_env(entries: &[(String, String)]) -> AppResult<Vec<String>> {
+    write_env_file(&secrets_env_path()?, entries, &[])
+}
+
+/// 写入 LLM 配置到 llm.env：provider/host/model 总是写；api_key=None 保留原值，
+/// Some("") 删除该行，Some(v) 写入新值。返回键名列表（不含值）。
+pub fn upsert_llm_env(
+    provider: &str,
+    host: &str,
+    model: &str,
+    api_key: Option<&str>,
+) -> AppResult<Vec<String>> {
+    let mut entries = vec![
+        ("ABI_LLM_PROVIDER".to_string(), provider.to_string()),
+        ("ABI_LLM_HOST".to_string(), host.to_string()),
+        ("ABI_LLM_MODEL".to_string(), model.to_string()),
+    ];
+    let mut removals = Vec::new();
+    match api_key {
+        None => {}
+        Some("") => removals.push("ABI_LLM_API_KEY".to_string()),
+        Some(v) => entries.push(("ABI_LLM_API_KEY".to_string(), v.to_string())),
+    }
+    write_env_file(&llm_env_path()?, &entries, &removals)
 }
 
 fn read_json<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> AppResult<T> {
@@ -267,6 +305,42 @@ mod tests {
         assert!(upsert_secrets_env(&[("bad-name".into(), "x".into())]).is_err());
         // 缺键报错不含值（这里只验证返回 None，错误文案由调用方拼）
         assert!(secret_value(&format!("MISSING_{}", k)).is_none());
+    }
+
+    #[test]
+    fn llm_env_write_keeps_key_and_never_leaks_value() {
+        use std::os::unix::fs::PermissionsExt;
+        // 先写一个无关键，验证 upsert_llm_env 合并时不覆盖其它行。
+        let extra = format!("EXTRA_{}", std::process::id());
+        write_env_file(&llm_env_path().unwrap(), &[(extra.clone(), "keep".into())], &[]).unwrap();
+
+        upsert_llm_env("p1", "h1", "m1", Some("sk-test-value")).unwrap();
+        let written = upsert_llm_env("p2", "h2", "m2", None).unwrap();
+        assert_eq!(llm_env_value("ABI_LLM_PROVIDER").as_deref(), Some("p2"));
+        assert_eq!(llm_env_value("ABI_LLM_HOST").as_deref(), Some("h2"));
+        assert_eq!(llm_env_value("ABI_LLM_MODEL").as_deref(), Some("m2"));
+        assert_eq!(llm_env_value("ABI_LLM_API_KEY").as_deref(), Some("sk-test-value"), "None 应保留原 key");
+        assert_eq!(llm_env_value(&extra).as_deref(), Some("keep"), "无关键应保留");
+        assert_eq!(written, vec!["ABI_LLM_PROVIDER", "ABI_LLM_HOST", "ABI_LLM_MODEL"]);
+
+        // Some("") 清除 key，其它键保留。
+        upsert_llm_env("p3", "h3", "m3", Some("")).unwrap();
+        assert!(llm_env_value("ABI_LLM_API_KEY").is_none());
+        let text = std::fs::read_to_string(llm_env_path().unwrap()).unwrap();
+        assert!(!text.contains("ABI_LLM_API_KEY="));
+        assert!(text.contains(&format!("{}=", extra)));
+
+        // Some(v) 写入；返回值只有键名，不含值。
+        let w = upsert_llm_env("p4", "h4", "m4", Some("sk-secret-xyz")).unwrap();
+        assert_eq!(llm_env_value("ABI_LLM_API_KEY").as_deref(), Some("sk-secret-xyz"));
+        assert!(!w.iter().any(|k| k.contains("sk-secret-xyz")), "返回值不得含 key 值");
+        let text = std::fs::read_to_string(llm_env_path().unwrap()).unwrap();
+        for k in ["ABI_LLM_PROVIDER", "ABI_LLM_HOST", "ABI_LLM_MODEL", "ABI_LLM_API_KEY"] {
+            assert_eq!(text.lines().filter(|l| l.starts_with(&format!("{}=", k))).count(), 1, "{} 应只有一行", k);
+        }
+        let mode = std::fs::metadata(llm_env_path().unwrap()).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "llm.env 必须是 600");
+        assert!(write_env_file(&llm_env_path().unwrap(), &[], &["bad-name".into()]).is_err());
     }
 
     #[test]

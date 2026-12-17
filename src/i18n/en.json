@@ -651,6 +651,17 @@
   "该日期范围内没有已设调度的 SOP": "No SOP with a schedule in this date range",
   "全部类型": "All types",
   "定时一次": "Run once",
+  "API key 已清除，需重启生效": "API key cleared; restart to take effect",
+  "已保存，需重启生效": "Saved; restart to take effect",
+  "LLM 配置（写入 llm.env，重启生效）": "LLM config (written to llm.env; restart required)",
+  "四项都直接写入 llm.env（权限 600）。密钥不在此显示、不进 config.json 或日志；保存后立即落盘，需重启 abiFlow 生效。": "All four values are written directly to llm.env (mode 600). The key is never shown here, never in config.json or logs; saving writes immediately, restart abiFlow to apply.",
+  "provider": "Provider",
+  "host": "Host",
+  "model": "Model",
+  "API key": "API key",
+  "已设置 API key；留空则保留现有 key": "API key set; leave blank to keep it",
+  "尚未设置 API key": "No API key set",
+  "清除 API key": "Clear API key",
   "跳过验收": "Skip acceptance",
   "推进失败：": "Advance failed: "
 }

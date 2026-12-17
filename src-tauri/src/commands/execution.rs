@@ -22,7 +22,7 @@ use crate::models::{
     CredentialSetPayload, CredentialRef, CorrectionInput, CorrectionRow, EfficiencyReport,
     TemplateBundle, TemplateCreatePayload, TemplateRow, TemplateReusePayload, UpgradeApprovePayload, UpgradeCandidate,
     OwnerDecisionRow, ToolDefPayload, SopDetail, SopVersion, ConfigSetPayload,
-    McpServerPayload, McpServerRow, DiscoveredTool,
+    McpServerPayload, McpServerRow, DiscoveredTool, LlmConfigPayload, LlmConfigRow,
 };
 
 pub(crate) fn db_path(app: &tauri::AppHandle) -> AppResult<PathBuf> {
@@ -91,6 +91,33 @@ pub fn config_get() -> AppResult<std::collections::BTreeMap<String, String>> {
 #[tauri::command]
 pub fn config_set(payload: ConfigSetPayload) -> AppResult<()> {
     app_config::config_set(&payload.key, &payload.value)
+}
+
+/// LLM 配置回显：llm.env 优先、config.json 兜底；只给 has_api_key 布尔，不回显 key 值。
+#[tauri::command]
+pub fn llm_config_get() -> LlmConfigRow {
+    let env = |k: &str| app_config::llm_env_value(k);
+    let cfg = |k: &str| app_config::config_value(k);
+    LlmConfigRow {
+        provider: env("ABI_LLM_PROVIDER").or_else(|| cfg("llm.provider")).unwrap_or_default(),
+        host: env("ABI_LLM_HOST").or_else(|| cfg("llm.host"))
+            .unwrap_or_else(|| "http://127.0.0.1:11434".into()),
+        model: env("ABI_LLM_MODEL").or_else(|| cfg("llm.model"))
+            .unwrap_or_else(|| "qwen2.5:3b".into()),
+        has_api_key: env("ABI_LLM_API_KEY").map(|v| !v.is_empty()).unwrap_or(false),
+    }
+}
+
+/// 写 LLM 配置到 llm.env；api_key=None 保留原值、Some("") 清除、Some(v) 写入。
+/// 只返回写入的键名，key 值不进响应、不进日志。
+#[tauri::command]
+pub fn llm_config_set(payload: LlmConfigPayload) -> AppResult<Vec<String>> {
+    app_config::upsert_llm_env(
+        &payload.provider,
+        &payload.host,
+        &payload.model,
+        payload.api_key.as_deref(),
+    )
 }
 
 fn mcp_row(s: app_config::McpServer) -> McpServerRow {

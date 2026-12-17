@@ -36,6 +36,27 @@ pub struct ConfigSetPayload {
     pub value: String,
 }
 
+/// LLM 配置入参：api_key=None 表示保留原 key，Some("") 表示清除，Some(v) 表示写入。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LlmConfigPayload {
+    pub provider: String,
+    pub host: String,
+    pub model: String,
+    #[serde(default)]
+    pub api_key: Option<String>,
+}
+
+/// LLM 配置回显（不含 API key 明文）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LlmConfigRow {
+    pub provider: String,
+    pub host: String,
+    pub model: String,
+    pub has_api_key: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpServerRow {
