@@ -39,6 +39,29 @@ const DEFAULT_SCOPE = `{
   "plane": "public"
 }`;
 
+// http-sse 模板：CodeBuddy serve 的异步任务 + SSE 结果（引擎自动派生 stream_url）。
+// token 不写这里，填到「密钥引用」面板的 cb_token，通过 {{cred:cb_token}} 引用。
+const CODEBUDDY_SSE_SCOPE = `{
+  "kind": "http-sse",
+  "url": "http://127.0.0.1:8899/api/v1/runs",
+  "headers": {
+    "x-codebuddy-request": "1",
+    "Authorization": "Bearer {{cred:cb_token}}"
+  },
+  "body": {
+    "id": "{{arg:task_id}}",
+    "type": "message",
+    "payload": { "text": "{{arg:prompt}}" }
+  },
+  "timeout_s": 120,
+  "plane": "public"
+}`;
+
+const scopePresetOptions = (): ComboOption[] => [
+  { value: "http", label: L("http（单次请求-响应）") },
+  { value: "http-sse", label: L("http-sse（CodeBuddy 异步任务+SSE）") },
+];
+
 const PLANE_LABEL: Record<string, string> = { public: "公开权限", content: "内容权限", cost: "进价权限", ops: "运营权限", finance: "财务权限" };
 const planeLabel = (p: string) => L(PLANE_LABEL[p] ?? p);
 const RISK_OPTIONS: ComboOption[] = ["low", "medium", "high"].map((v) => ({ value: v, label: v, translate: false }));
@@ -66,8 +89,10 @@ export default function CustomToolsPanel({ onError }: { onError: (s: string) => 
   const [id, setId] = useState("my:tool");
   const [title, setTitle] = useState(L("我的 HTTP 工具"));
   const [description, setDescription] = useState("");
+  const [outputText, setOutputText] = useState("");
   const [risk, setRisk] = useState("low");
   const [scopeText, setScopeText] = useState(DEFAULT_SCOPE);
+  const [scopePreset, setScopePreset] = useState("http");
   const [editingId, setEditingId] = useState(""); // 非空=编辑模式：保存走原 id 覆盖
   // 已注册页：搜索 + 面/风险筛选
   const [toolSearch, setToolSearch] = useState("");
@@ -116,9 +141,15 @@ export default function CustomToolsPanel({ onError }: { onError: (s: string) => 
   // 新建或编辑工具：同 id 再 upsert 即覆盖；保存后默认给三阶段对应 plane 授权。
   const saveTool = () => act(editingId ? L("保存修改") : L("保存工具"), async () => {
     const scope = JSON.parse(scopeText);
+    scope.output_fields = outputText.split("\n").map((s) => s.trim()).filter(Boolean).map((line) => {
+      const i = line.indexOf(":");
+      return i < 0
+        ? { path: line, note: "" }
+        : { path: line.slice(0, i).trim(), note: line.slice(i + 1).trim() };
+    }).filter((f: { path: string }) => f.path);
     await toolUpsert({
       id, title, risk, description,
-      server: scope.kind === "http" ? "http" : "builtin",
+      server: scope.kind === "http" || scope.kind === "http-sse" ? "http" : "builtin",
       command: scope.method ?? "GET",
       scope, enabled: true,
     });
@@ -134,6 +165,8 @@ export default function CustomToolsPanel({ onError }: { onError: (s: string) => 
       const d = await toolGet(toolId);
       setEditingId(d.id);
       setId(d.id); setTitle(d.title); setRisk(d.risk); setDescription(d.description);
+      const fields = (Array.isArray(d.scope.output_fields) ? d.scope.output_fields : []) as { path?: string; note?: string }[];
+      setOutputText(fields.map((f) => f.path ? `${f.path}${f.note ? ": " + f.note : ""}` : "").filter(Boolean).join("\n"));
       setScopeText(JSON.stringify(d.scope, null, 2));
       setActiveTab("http");
       onError("");
@@ -141,7 +174,7 @@ export default function CustomToolsPanel({ onError }: { onError: (s: string) => 
   };
   const cancelEdit = () => {
     setEditingId(""); setId("my:tool"); setTitle(L("我的 HTTP 工具"));
-    setDescription(""); setRisk("low"); setScopeText(DEFAULT_SCOPE);
+    setDescription(""); setOutputText(""); setRisk("low"); setScopeText(DEFAULT_SCOPE);
   };
 
   // 密钥重填：同 ref_id 再 set 即覆盖值（原 provider 保留，传空串沿用）。
@@ -283,9 +316,26 @@ export default function CustomToolsPanel({ onError }: { onError: (s: string) => 
         <label className="stack">{L("说明（工具作用，展示用）")}
           <input value={description} onChange={(e) => setDescription(e.target.value)} placeholder={L("这个工具能做什么")} />
         </label>
+        <label className="stack">{L("输出字段说明（每行一条，供 AI 生成 SOP 时引用）")}
+          <textarea rows={3} value={outputText} onChange={(e) => setOutputText(e.target.value)}
+            placeholder={L("形如 body.exists: bool，batch 数据是否存在")} />
+        </label>
+        <label className="stack">{L("scope 模板")}
+          <ComboSelect options={scopePresetOptions()} value={scopePreset}
+            onChange={(v) => {
+              setScopePreset(v);
+              setScopeText(v === "http-sse" ? CODEBUDDY_SSE_SCOPE : DEFAULT_SCOPE);
+            }} triggerClassName="combo-trigger form" menuWidth={300} />
+        </label>
         <label className="stack">{L("scope（JSON，含 kind/method/url/query/headers/body/plane）")}
           <textarea rows={10} value={scopeText} onChange={(e) => setScopeText(e.target.value)} />
         </label>
+        {scopePreset === "http-sse" && (
+          <p className="sub-row">
+            {L("codebuddy serve 启动：")}<code>codebuddy --serve --port 8899 --host 127.0.0.1 --auth password --no-session-persistence</code>
+            {L("；token 填到「密钥引用」面板的 cb_token（值只进 keystore），scope 里用 {{cred:cb_token}} 引用。SOP 用 mcp_tool 节点调它，后继接 human_gate 人工审核。")}
+          </p>
+        )}
         <div className="row actions">
           <button disabled={!!busy} onClick={saveTool}>{editingId ? L("保存修改") : L("保存工具")}</button>
           {editingId && <button disabled={!!busy} onClick={cancelEdit}>{L("取消修改")}</button>}

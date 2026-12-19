@@ -205,6 +205,32 @@ pub fn upsert_llm_env(
     write_env_file(&llm_env_path()?, &entries, &removals)
 }
 
+/// 只改 ABI_LLM_PROVIDER 一行，不动 host/model/api_key/codebuddy host——
+/// 供 LlmPanel 切换 provider 用（不同 provider 的参数各自保留，切回不丢）。
+pub fn set_llm_provider(provider: &str) -> AppResult<Vec<String>> {
+    write_env_file(
+        &llm_env_path()?,
+        &[("ABI_LLM_PROVIDER".to_string(), provider.to_string())],
+        &[],
+    )
+}
+
+/// 读 codebuddy-sse 专用 host（llm.env 优先，缺省本机 8899）。
+pub fn llm_codebuddy_host() -> String {
+    llm_env_value("ABI_LLM_CODEBUDDY_HOST")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "http://127.0.0.1:8899".into())
+}
+
+/// 写 codebuddy-sse 专用 host，只改这一行，不动其他 llm 配置。
+pub fn set_llm_codebuddy_host(host: &str) -> AppResult<Vec<String>> {
+    write_env_file(
+        &llm_env_path()?,
+        &[("ABI_LLM_CODEBUDDY_HOST".to_string(), host.to_string())],
+        &[],
+    )
+}
+
 fn read_json<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> AppResult<T> {
     match std::fs::read_to_string(path) {
         Ok(s) => serde_json::from_str(&s).map_err(|e| AppError::Db(format!("配置解析失败：{}", e))),

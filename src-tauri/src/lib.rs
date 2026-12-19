@@ -4,7 +4,7 @@ pub mod infra;
 pub mod models;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use tauri::Manager;
@@ -21,25 +21,44 @@ use crate::infra::tool_engine::ToolEngine;
 struct SchedulerStop(Arc<AtomicBool>);
 /// 密钥链实例（框架期为进程内存实现；接真实店铺时替换为 OS 密钥链，trait 不变）。
 pub struct AppKeyStore(pub Arc<dyn KeyStore>);
-/// LLM Provider（默认 Mock；本机未装 Ollama，装好后改配置即可切换，核心不动）。
-pub struct AppLlm(pub Arc<dyn LlmProvider>);
+/// LLM Provider（默认 Mock）。用 RwLock 包一层，切换 provider 时重建并替换，
+/// 无需重启；调用方 get() 拿 Arc 快照，读锁不阻塞 generate。
+#[derive(Clone)]
+pub struct AppLlm(pub Arc<RwLock<Arc<dyn LlmProvider>>>);
+
+impl AppLlm {
+    /// 取当前 provider 的快照（Arc 克隆，读锁即时释放）。
+    pub fn get(&self) -> Arc<dyn LlmProvider> {
+        self.0.read().expect("llm 锁中毒").clone()
+    }
+    /// 重建并替换 provider（切换配置后调用，立即生效）。
+    pub fn replace(&self, ks: Arc<dyn KeyStore>) {
+        let next = build_llm(ks);
+        *self.0.write().expect("llm 锁中毒") = next;
+    }
+}
 /// 事件源（可插拔；当前持久化 DB 真事件源，进程内假源仅用于单测）。
 pub struct AppEventSource(pub Arc<dyn EventSource>);
 
 /// LLM 配置：优先读 llm.env（按变量名），再回退 config.json；重启生效（AppLlm 在 setup 构建一次）。
 /// 凭据不进进程环境，值不回显。
-fn build_llm() -> Arc<dyn LlmProvider> {
+fn build_llm(ks: Arc<dyn crate::domain::keystore::KeyStore>) -> Arc<dyn LlmProvider> {
     let cfg = |k: &str| app_config::config_value(k);
     let env = |k: &str| app_config::llm_env_value(k);
     let provider = env("ABI_LLM_PROVIDER")
         .or_else(|| cfg("llm.provider")).unwrap_or_default();
-    let host = env("ABI_LLM_HOST")
-        .or_else(|| cfg("llm.host")).unwrap_or_else(|| "http://127.0.0.1:11434".into());
+    // codebuddy-sse 用独立 host，与 openai-compatible 的 host/model/api_key 互不覆盖。
+    let host = if provider.eq_ignore_ascii_case("codebuddy-sse") {
+        env("ABI_LLM_CODEBUDDY_HOST").unwrap_or_else(|| "http://127.0.0.1:8899".into())
+    } else {
+        env("ABI_LLM_HOST")
+            .or_else(|| cfg("llm.host")).unwrap_or_else(|| "http://127.0.0.1:11434".into())
+    };
     let model = env("ABI_LLM_MODEL")
         .or_else(|| cfg("llm.model")).unwrap_or_else(|| "qwen2.5:3b".into());
     // API key 只从 llm.env 按名读，不进 config.json / 进程环境（config_set 已拒绝密钥类键名）。
     let api_key = env("ABI_LLM_API_KEY").unwrap_or_default();
-    llm::from_config(&provider, &host, &model, &api_key)
+    llm::from_config(&provider, &host, &model, &api_key, ks)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -59,8 +78,9 @@ pub fn run() {
             app.manage(SchedulerStop(stop.clone()));
             let ks: Arc<dyn KeyStore> = Arc::new(MemoryKeyStore::new());
             app.manage(AppKeyStore(ks.clone()));
-            let llm: Arc<dyn LlmProvider> = build_llm();
-            app.manage(AppLlm(llm.clone()));
+            let llm: Arc<dyn LlmProvider> = build_llm(ks.clone());
+            let llm_state = AppLlm(Arc::new(RwLock::new(llm)));
+            app.manage(llm_state.clone());
             // 真事件源：持久化到 event_inbox 表，重启不丢；IPC emit_event 也写同一张表。
             let db_path = handle.path().app_data_dir()?.join("abiflow").join("abi.db");
             let events: Arc<dyn EventSource> = Arc::new(DbEventSource::new(db_path.clone()));
@@ -72,6 +92,8 @@ pub fn run() {
                     break;
                 }
                 if let Ok(conn) = db::open(&db_path) {
+                    // 每次 tick 取当前 provider（切换后立即生效，不用旧快照）。
+                    let llm = llm_state.get();
                     let _ = scheduler::tick(&conn, events.as_ref(), &engine, llm.as_ref());
                 }
             });
@@ -95,6 +117,8 @@ pub fn run() {
             commands::execution::config_set,
             commands::execution::llm_config_get,
             commands::execution::llm_config_set,
+            commands::execution::llm_set_provider,
+            commands::execution::llm_codebuddy_host_set,
             commands::execution::mcp_server_list,
             commands::execution::mcp_server_add,
             commands::execution::mcp_server_remove,

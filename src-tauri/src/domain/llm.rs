@@ -1,5 +1,8 @@
+use std::sync::Arc;
+
 use serde_json::{json, Value};
 
+use crate::domain::keystore::KeyStore;
 use crate::models::{AppError, AppResult};
 
 /// LLM Provider 抽象（设计 §7：Provider 可插拔，云 API / 本地 Ollama 不改核心）。
@@ -141,26 +144,123 @@ impl LlmProvider for OpenAiCompatibleProvider {
     }
 }
 
+/// CodeBuddy HTTP-SSE provider：把 prompt 作为任务发给本机 codebuddy serve，
+/// 经 SSE 拿回 markdown 作为 LLM 输出，供「自然语言生成 SOP 草稿」等复用。
+/// - host 是 serve 地址（默认 http://127.0.0.1:8899），不含 /api/v1/runs。
+/// - token 从 keystore 的 cb_token 现取（serve 启动时打印的 password），只进请求头，
+///   不进 llm.env / 日志 / 对话。每次 generate 现取，用户随时在「密钥引用」填都生效。
+/// - 与 ToolEngine 的 http-sse 工具同构，但只取 markdown 文本，不构造工具结果 JSON。
+pub struct CodeBuddyProvider {
+    pub host: String,
+    pub ks: Arc<dyn KeyStore>,
+}
+
+impl LlmProvider for CodeBuddyProvider {
+    fn name(&self) -> &str {
+        "codebuddy-sse"
+    }
+    fn is_mock(&self) -> bool {
+        false
+    }
+    fn generate(&self, prompt: &str) -> AppResult<String> {
+        use std::io::{BufRead, BufReader};
+        use std::time::Duration;
+
+        let token = self
+            .ks
+            .get("cb_token")
+            .map_err(|e| AppError::LlmError(format!("读取 cb_token 失败：{}", e)))?
+            .ok_or_else(|| AppError::LlmError("codebuddy-sse 缺 cb_token，请先在「密钥引用」面板填入 serve 的 password".into()))?;
+        let base = self.host.trim_end_matches('/');
+        let url = format!("{}/api/v1/runs", base);
+        let timeout = Duration::from_secs(120);
+        let body = json!({
+            "id": "llm-gen",
+            "type": "message",
+            "payload": { "text": prompt }
+        });
+        let bearer = format!("Bearer {}", token);
+        let post = ureq::post(&url)
+            .timeout(timeout)
+            .set("Content-Type", "application/json")
+            .set("x-codebuddy-request", "1")
+            .set("Authorization", &bearer)
+            .send_string(&body.to_string())
+            .map_err(|e| AppError::LlmError(format!("codebuddy-sse 发起任务失败：{}", e)))?;
+        let post_text = post
+            .into_string()
+            .map_err(|e| AppError::LlmError(format!("codebuddy-sse 读发起响应失败：{}", e)))?;
+        let post_json: Value = serde_json::from_str(&post_text)
+            .map_err(|e| AppError::LlmError(format!("codebuddy-sse 发起响应非 JSON：{}", e)))?;
+        let run_id = post_json
+            .get("data")
+            .and_then(|d| d.get("runId"))
+            .or_else(|| post_json.get("runId"))
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| AppError::LlmError("codebuddy-sse 发起响应缺 runId".into()))?
+            .to_string();
+
+        let stream_url = format!("{}/api/v1/runs/{}/stream", base, run_id);
+        let stream = ureq::get(&stream_url)
+            .timeout(timeout)
+            .set("x-codebuddy-request", "1")
+            .set("Authorization", &bearer)
+            .set("Accept", "text/event-stream")
+            .call()
+            .map_err(|e| AppError::LlmError(format!("codebuddy-sse 连 stream 失败：{}", e)))?;
+        let reader = BufReader::new(stream.into_reader());
+        let mut markdown: Option<String> = None;
+        for line in reader.lines() {
+            let line = line.map_err(|e| AppError::LlmError(format!("codebuddy-sse 读流失败：{}", e)))?;
+            let line = line.trim_end_matches('\r');
+            let data = match line.strip_prefix("data:") {
+                Some(d) => d.trim_start(),
+                None => continue,
+            };
+            if data.is_empty() || data == "[DONE]" {
+                continue;
+            }
+            let event: Value = match serde_json::from_str(data) {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+            if event.get("status").and_then(|v| v.as_str()) != Some("completed") {
+                continue;
+            }
+            if let Some(md) = event.get("content").and_then(|c| c.get("markdown")).and_then(|v| v.as_str()) {
+                markdown = Some(md.to_string());
+            }
+        }
+        markdown.ok_or_else(|| AppError::LlmError("codebuddy-sse 流结束但未拿到 status=completed 的 markdown 结果".into()))
+    }
+}
+
 /// 从配置构造 provider：
 /// - provider=openai-compatible 且 host/model/api_key 齐全 → OpenAI 兼容
 /// - provider=ollama 且 host/model 齐全 → Ollama
+/// - provider=codebuddy-sse → CodeBuddy（host 为 serve 地址，token 从 ks 的 cb_token 现取）
 /// - 其余 → Mock（安全默认，无 key 不误连）
-pub fn from_config(provider: &str, host: &str, model: &str, api_key: &str) -> std::sync::Arc<dyn LlmProvider> {
+pub fn from_config(provider: &str, host: &str, model: &str, api_key: &str, ks: Arc<dyn KeyStore>) -> Arc<dyn LlmProvider> {
     if provider.eq_ignore_ascii_case("openai-compatible")
         && !host.is_empty() && !model.is_empty() && !api_key.is_empty()
     {
-        std::sync::Arc::new(OpenAiCompatibleProvider {
+        Arc::new(OpenAiCompatibleProvider {
             host: host.to_string(),
             model: model.to_string(),
             api_key: api_key.to_string(),
         })
     } else if provider.eq_ignore_ascii_case("ollama") && !host.is_empty() && !model.is_empty() {
-        std::sync::Arc::new(OllamaProvider {
+        Arc::new(OllamaProvider {
             host: host.to_string(),
             model: model.to_string(),
         })
+    } else if provider.eq_ignore_ascii_case("codebuddy-sse") {
+        Arc::new(CodeBuddyProvider {
+            host: if host.is_empty() { "http://127.0.0.1:8899".into() } else { host.to_string() },
+            ks,
+        })
     } else {
-        std::sync::Arc::new(MockProvider)
+        Arc::new(MockProvider)
     }
 }
 
@@ -189,11 +289,15 @@ mod tests {
         assert_eq!(draft["_mock"], true);
     }
 
+    fn ks() -> Arc<dyn KeyStore> {
+        Arc::new(crate::domain::keystore::MemoryKeyStore::new())
+    }
+
     #[test]
     fn config_selects_provider() {
-        assert!(from_config("mock", "", "", "").is_mock());
-        assert!(from_config("", "http://x", "m", "k").is_mock());
-        let o = from_config("ollama", "http://127.0.0.1:11434", "qwen2.5:3b", "");
+        assert!(from_config("mock", "", "", "", ks()).is_mock());
+        assert!(from_config("", "http://x", "m", "k", ks()).is_mock());
+        let o = from_config("ollama", "http://127.0.0.1:11434", "qwen2.5:3b", "", ks());
         assert!(!o.is_mock());
         assert_eq!(o.name(), "ollama");
     }
@@ -201,10 +305,25 @@ mod tests {
     #[test]
     fn openai_compatible_needs_key_else_mock() {
         // 缺 key 不误连，回落 Mock（安全默认）
-        assert!(from_config("openai-compatible", "https://open.bigmodel.cn/api/paas/v4", "glm-4.7-flash", "").is_mock());
-        let p = from_config("openai-compatible", "https://open.bigmodel.cn/api/paas/v4", "glm-4.7-flash", "fake-key");
+        assert!(from_config("openai-compatible", "https://open.bigmodel.cn/api/paas/v4", "glm-4.7-flash", "", ks()).is_mock());
+        let p = from_config("openai-compatible", "https://open.bigmodel.cn/api/paas/v4", "glm-4.7-flash", "fake-key", ks());
         assert!(!p.is_mock());
         assert_eq!(p.name(), "openai-compatible");
+    }
+
+    #[test]
+    fn codebuddy_sse_selected_and_default_host() {
+        let p = from_config("codebuddy-sse", "", "", "", ks());
+        assert!(!p.is_mock());
+        assert_eq!(p.name(), "codebuddy-sse");
+    }
+
+    #[test]
+    fn codebuddy_sse_missing_token_is_error_no_fake_result() {
+        // 没填 cb_token 时报错，绝不合成假结果。
+        let p = from_config("codebuddy-sse", "http://127.0.0.1:1", "", "", ks());
+        let err = p.generate("随便").unwrap_err();
+        assert!(format!("{}", err).contains("cb_token"), "错误应提示缺 cb_token：{}", err);
     }
 
     // 假 HTTP server 端到端：验证请求形状（路径/Authorization/messages）与响应解析，

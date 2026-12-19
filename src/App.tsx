@@ -21,7 +21,7 @@ import SopLaneCanvas from "./components/SopLaneCanvas";
 import SopEditor from "./components/SopEditor";
 import BoardPanel from "./components/BoardPanel";
 import RunGantt from "./components/RunGantt";
-import StepResultPanel from "./components/StepResultPanel";
+import StepResultPanel, { stepBrief } from "./components/StepResultPanel";
 import abiLogo from "./assets/abilogo.svg";
 import {
   configGet,
@@ -712,7 +712,7 @@ export default function App() {
       ) : tab === "experience" && EXPERIENCE_ENABLED ? (
         <ExperiencePanel onError={setErr} />
       ) : tab === "llm" ? (
-        <LlmPanel onError={setErr} />
+        <LlmPanel onError={setErr} onSaved={refresh} />
       ) : tab === "config" ? (
         <ConfigPanel onError={setErr} lang={lang} onLangChange={setLang} />
       ) : (
@@ -957,7 +957,7 @@ export default function App() {
                           onClick={() => selectStep(s.id)}>
                           <strong>{s.nodeType}</strong> — {s.status}
                           {s.toolRef && <span className="ver"> · {s.toolRef}</span>}
-                          {s.outputJson && <pre>{s.outputJson}</pre>}
+                          <span className="step-brief">{stepBrief(s)}</span>
                         </li>
                       ))}
                     </ol>
@@ -1043,6 +1043,8 @@ export default function App() {
                 autoFollow={autoFollow}
                 onToggleFollow={() => setAutoFollow((v) => !v)}
                 onClose={toggleResultPanel}
+                acceptance={ganttDetail?.acceptance ?? []}
+                gates={ganttDetail?.gates ?? []}
               />
             )}
           </div>

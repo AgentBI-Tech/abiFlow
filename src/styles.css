@@ -317,6 +317,25 @@ button.danger:hover:not(:disabled) { background: var(--danger); filter: brightne
 .steps { margin: 0; padding-left: 20px; font-size: 13px; }
 .steps > li { margin: 5px 0; }
 .steps pre { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px; font-size: 11px; overflow-x: auto; color: var(--text-dim); }
+.steps .step-brief { margin-left: 8px; font-size: 11px; color: var(--text-dim); }
+.srp-summary { margin: 0; display: grid; gap: 4px; }
+.srp-summary > div { display: grid; grid-template-columns: 130px 1fr; gap: 8px; font-size: 12px; }
+.srp-summary dt { color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; }
+.srp-summary dd { margin: 0; overflow-wrap: anywhere; }
+.srp-raw { padding: 0 12px 10px; }
+.srp-raw summary { cursor: pointer; font-size: 11px; color: var(--text-dim); }
+/* 原文是单行长 JSON：横向滚动，不折行堆成几十行 */
+.srp-raw pre {
+  margin-top: 6px; max-height: 24vh;
+  white-space: pre; word-break: normal; overflow: auto;
+}
+.srp-raw-note { margin: 4px 0 0; font-size: 11px; color: var(--text-dim); }
+.srp-checks { padding: 8px 12px; border-top: 1px solid var(--border); }
+.srp-check { margin: 4px 0; font-size: 12px; color: var(--text-dim); }
+.srp-acceptance { list-style: none; margin: 0; padding: 0; font-size: 12px; }
+.srp-acceptance li { margin: 3px 0; }
+.srp-acceptance li.ok { color: var(--ok); }
+.srp-acceptance li.bad { color: var(--danger); }
 
 /* ---- 模板复用 ---- */
 .reuse-form { border: 1px dashed var(--text-dim); border-radius: var(--radius); padding: 14px; margin-top: 14px; background: var(--panel-2); }
@@ -498,8 +517,10 @@ button.danger:hover:not(:disabled) { background: var(--danger); filter: brightne
   grid-column: 2; position: sticky; top: 0; align-self: start;
   display: flex; flex-direction: column; max-height: calc(100vh - 52px);
   border: 1px solid var(--border); border-radius: 12px;
-  background: var(--surface); overflow: hidden;
+  background: var(--surface); overflow-y: auto; overflow-x: hidden;
 }
+/* 展开原始输出后各区块保持自然高度，由面板整体滚动，避免 flex 挤压导致内容上串 */
+.step-result-panel > * { flex-shrink: 0; }
 .result-panel-toggle.on { color: var(--brand-deep); border-color: var(--brand); }
 .srp-head {
   display: flex; align-items: center; justify-content: space-between;
@@ -1078,3 +1099,25 @@ button.save-dirty { border-color: var(--warn, #f59e0b); box-shadow: 0 0 0 2px va
   border-color: var(--danger); background: var(--danger-soft);
   margin-bottom: var(--sp-4);
 }
+
+/* LLM 生成草稿等阻塞操作的「仍在运行」指示（主线程已不卡，仅提示进度） */
+@keyframes abiflow-spin { to { transform: rotate(360deg); } }
+.busy-indicator {
+  display: inline-flex; align-items: center; gap: 8px;
+  font-size: var(--fs-sm); color: var(--text-dim);
+}
+.busy-spinner {
+  width: 14px; height: 14px; display: inline-block;
+  border: 2px solid var(--brand); border-right-color: transparent;
+  border-radius: 50%; animation: abiflow-spin .8s linear infinite;
+}
+
+/* 草稿语义体检：黄字提示，不阻断保存 */
+.draft-warnings {
+  margin: var(--sp-3) 0; padding: var(--sp-3);
+  border: 1px solid var(--warn, #f59e0b); border-radius: var(--radius-sm);
+  background: var(--warn-soft, #f59e0b22); color: var(--warn-deep, #b45309);
+  font-size: var(--fs-sm);
+}
+.draft-warnings ul { margin: 6px 0 0; padding-left: 18px; }
+.draft-warnings li { margin: 2px 0; }

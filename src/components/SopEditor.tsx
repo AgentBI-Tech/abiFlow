@@ -247,12 +247,21 @@ export default function SopEditor({ sop, lang, onSaved }: { sop: SopRow; lang: "
   function addNode(type: string) {
     setDirty(true);
     const id = `n${Date.now().toString(36).slice(-5)}`;
+    // acceptance 必须有非空 criteria 才能通过 validate。预填一条指向当前选中节点
+    // （或最后一个节点）真实 id 的规则，避免照抄 steps.n1 这种不存在的 id（会规则失败/偷跑 LLM）。
+    let acceptanceCriteria: string[] = [];
+    if (type === "acceptance") {
+      const anchor = selNode && nodes.some((n) => n.id === selNode)
+        ? selNode
+        : nodes[nodes.length - 1]?.id;
+      acceptanceCriteria = anchor ? [`steps.${anchor}.status == done`] : ["true"];
+    }
     const cfg: Record<string, unknown> =
       type === "mcp_tool" ? { tool: "" } :
       type === "agent_step" ? { goal: "", owner: "agent" } :
       type === "human_gate" ? { reason: "", prompt: "" } :
       type === "condition" ? { expr: "true" } :
-      type === "acceptance" ? { criteria: [] } : {};
+      type === "acceptance" ? { criteria: acceptanceCriteria } : {};
     setNodes((ns) => [
       ...ns,
       {
@@ -455,13 +464,14 @@ function NodeConfigEditor({ node, onPatch }: { node: Node; onPatch: (p: Record<s
     case "human_gate":
       return <div className="stack">{str("reason", L("原因标识"))}{str("prompt", L("给人工看的提示"))}</div>;
     case "condition":
-      return <div className="stack">{str("expr", L("条件表达式（如 steps.n1.status == 200）"), "true")}
-        <p className="sub-row">{L("condition 需至少一条带 when 的出边（在线连线上填 when）。")}</p></div>;
+      return <div className="stack">{str("expr", L("条件表达式（steps.真实节点id.字段 运算符 值，如 steps.n51abc.status == done）"), "true")}
+        <p className="sub-row">{L("condition 需至少一条带 when 的出边（在线连线上填 when）。节点 id 在画布选中节点时右上角可见，不要用 n1 这种占位。")}</p></div>;
     case "acceptance":
       return <div className="stack">
-        <label className="stack">{L("判定标准（每行一条）")}
+        <label className="stack">{L("判定标准（每行一条；用 steps.真实节点id.字段，不要用 n1 占位）")}
           <textarea rows={5} value={Array.isArray(cfg.criteria) ? cfg.criteria.join("\n") : String(cfg.criteria ?? "")}
             onChange={(e) => onPatch({ criteria: e.target.value.split("\n").map((s) => s.trim()).filter(Boolean) })} /></label>
+        <p className="sub-row">{L("新增时已预填前驱节点真实 id；规则求不出会判失败并留痕，不会自动调用 LLM。需要 LLM 评审时，把该条写成对象并设 mode 为 llm。")}</p>
       </div>;
     default:
       return <p className="sub-row">{L("该类型无需额外配置。")}</p>;

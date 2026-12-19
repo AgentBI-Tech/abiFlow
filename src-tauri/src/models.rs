@@ -55,6 +55,8 @@ pub struct LlmConfigRow {
     pub host: String,
     pub model: String,
     pub has_api_key: bool,
+    #[serde(default)]
+    pub codebuddy_host: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -558,6 +560,14 @@ pub struct ToolDetail {
 }
 
 // ---- 命令出参 ----
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SopDraftResult {
+    /// 草稿 AST（结构合法，但语义问题只以 warnings 提示，不阻断）。
+    pub draft: serde_json::Value,
+    /// 语义体检结果：未注册工具、未知步骤引用、未声明输出字段、无默认边、自引用占位符。
+    pub warnings: Vec<String>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

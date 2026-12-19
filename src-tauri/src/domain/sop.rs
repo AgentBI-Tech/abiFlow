@@ -65,6 +65,38 @@ impl SopDefinition {
         self.edges.iter().filter(|e| e.from == id).collect()
     }
 
+    /// 按执行顺序（edges 的 BFS 拓扑序）返回节点 id 列表，供 run 的 step seq 使用。
+    /// 从 start 出发广度优先，孤立/不可达节点排末尾（保持 nodes 原序）。
+    pub fn execution_order(&self) -> Vec<String> {
+        use std::collections::VecDeque;
+        let mut out_map: std::collections::HashMap<&str, Vec<&str>> = std::collections::HashMap::new();
+        for e in &self.edges {
+            out_map.entry(e.from.as_str()).or_default().push(e.to.as_str());
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut order = Vec::new();
+        if let Some(start) = self.nodes.iter().find(|n| n.node_type == NodeType::Start) {
+            let mut q = VecDeque::new();
+            q.push_back(start.id.as_str());
+            seen.insert(start.id.as_str());
+            while let Some(cur) = q.pop_front() {
+                order.push(cur.to_string());
+                for nxt in out_map.get(cur).unwrap_or(&vec![]) {
+                    if !seen.contains(*nxt) && self.node(nxt).is_some() {
+                        seen.insert(nxt);
+                        q.push_back(nxt);
+                    }
+                }
+            }
+        }
+        for n in &self.nodes {
+            if !seen.contains(n.id.as_str()) {
+                order.push(n.id.clone());
+            }
+        }
+        order
+    }
+
     /// 静态校验（§4）：结构合法、分支完整、工具存在、无非法环。
     /// `known_tools` 由调用方从 tools 表传入；domain 层不碰数据库。
     pub fn validate(&self, known_tools: &HashSet<String>) -> AppResult<()> {
@@ -286,6 +318,40 @@ mod tests {
                 {"from":"n3","to":"n4"}
             ]
         })).unwrap()
+    }
+
+    #[test]
+    fn execution_order_follows_edges_not_nodes_array() {
+        // nodes 数组序故意打乱（end 排最前、start 排中间），边才是真实执行顺序。
+        let def: SopDefinition = serde_json::from_value(json!({
+            "version": 1,
+            "nodes": [
+                {"id":"n4","type":"end","config":{}},
+                {"id":"n2","type":"human_gate","config":{"reason":"review","prompt":"转人工？"}},
+                {"id":"n0","type":"start","config":{}},
+                {"id":"n1","type":"mcp_tool","config":{"tool":"demo:check_anomalies","args":{}}},
+                {"id":"n3","type":"acceptance","config":{"criteria":["true"]}}
+            ],
+            "edges": [
+                {"from":"n0","to":"n1"},
+                {"from":"n1","to":"n2"},
+                {"from":"n2","to":"n3"},
+                {"from":"n3","to":"n4"}
+            ]
+        })).unwrap();
+        assert_eq!(def.execution_order(), vec!["n0", "n1", "n2", "n3", "n4"]);
+    }
+
+    #[test]
+    fn execution_order_isolated_nodes_go_last() {
+        let def = linear();
+        let mut d = def;
+        // 加一个孤立节点（不在任何边里），应排末尾。
+        d.nodes.push(serde_json::from_value(json!(
+            {"id":"orphan","type":"mcp_tool","config":{"tool":"demo:check_anomalies"}}
+        )).unwrap());
+        let order = d.execution_order();
+        assert_eq!(order.last().unwrap(), "orphan");
     }
 
     #[test]

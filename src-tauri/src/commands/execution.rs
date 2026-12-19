@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use serde_json::json;
@@ -21,7 +21,7 @@ use crate::models::{
     SopRow, SopUpsertPayload, SopUpsertResult, ToolGrantRow, ToolGrantSetPayload, ToolRow,
     CredentialSetPayload, CredentialRef, CorrectionInput, CorrectionRow, EfficiencyReport,
     TemplateBundle, TemplateCreatePayload, TemplateRow, TemplateReusePayload, UpgradeApprovePayload, UpgradeCandidate,
-    OwnerDecisionRow, ToolDefPayload, SopDetail, SopVersion, ConfigSetPayload,
+    OwnerDecisionRow, ToolDefPayload, SopDetail, SopVersion, SopDraftResult, ConfigSetPayload,
     McpServerPayload, McpServerRow, DiscoveredTool, LlmConfigPayload, LlmConfigRow,
 };
 
@@ -105,19 +105,51 @@ pub fn llm_config_get() -> LlmConfigRow {
         model: env("ABI_LLM_MODEL").or_else(|| cfg("llm.model"))
             .unwrap_or_else(|| "qwen2.5:3b".into()),
         has_api_key: env("ABI_LLM_API_KEY").map(|v| !v.is_empty()).unwrap_or(false),
+        codebuddy_host: app_config::llm_codebuddy_host(),
     }
 }
 
-/// 写 LLM 配置到 llm.env；api_key=None 保留原值、Some("") 清除、Some(v) 写入。
-/// 只返回写入的键名，key 值不进响应、不进日志。
+/// 只切换 provider（LlmPanel 用）：不动 host/model/api_key/codebuddy host，
+/// 各 provider 的参数各自保留；写盘后立即重建 provider，无需重启。
 #[tauri::command]
-pub fn llm_config_set(payload: LlmConfigPayload) -> AppResult<Vec<String>> {
-    app_config::upsert_llm_env(
+pub fn llm_set_provider(
+    provider: String,
+    llmst: tauri::State<'_, AppLlm>,
+    ks: tauri::State<'_, AppKeyStore>,
+) -> AppResult<Vec<String>> {
+    let keys = app_config::set_llm_provider(&provider)?;
+    llmst.replace(ks.0.clone());
+    Ok(keys)
+}
+
+/// 写 codebuddy-sse 专用 host（独立字段，不碰 openai-compatible 的 host），立即重建。
+#[tauri::command]
+pub fn llm_codebuddy_host_set(
+    host: String,
+    llmst: tauri::State<'_, AppLlm>,
+    ks: tauri::State<'_, AppKeyStore>,
+) -> AppResult<Vec<String>> {
+    let keys = app_config::set_llm_codebuddy_host(&host)?;
+    llmst.replace(ks.0.clone());
+    Ok(keys)
+}
+
+/// 写 LLM 配置到 llm.env；api_key=None 保留原值、Some("") 清除、Some(v) 写入。
+/// 只返回写入的键名，key 值不进响应、不进日志；立即重建 provider。
+#[tauri::command]
+pub fn llm_config_set(
+    payload: LlmConfigPayload,
+    llmst: tauri::State<'_, AppLlm>,
+    ks: tauri::State<'_, AppKeyStore>,
+) -> AppResult<Vec<String>> {
+    let keys = app_config::upsert_llm_env(
         &payload.provider,
         &payload.host,
         &payload.model,
         payload.api_key.as_deref(),
-    )
+    )?;
+    llmst.replace(ks.0.clone());
+    Ok(keys)
 }
 
 fn mcp_row(s: app_config::McpServer) -> McpServerRow {
@@ -317,7 +349,7 @@ pub fn run_start(
         "manual",
         payload.input.as_ref().unwrap_or(&json!({})),
     )?;
-    runner::spawn_run(db_path(&app)?, run_id.clone(), ks.0.clone(), llmst.0.clone());
+    runner::spawn_run(db_path(&app)?, run_id.clone(), ks.0.clone(), llmst.get());
     Ok(RunStartResult { run_id })
 }
 
@@ -355,7 +387,7 @@ pub fn run_control(
     executor::control(
         &conn, &payload.run_id, &payload.action,
         payload.value.as_deref(), payload.note.as_deref(),
-        &engine, llmst.0.as_ref(),
+        &engine, llmst.get().as_ref(),
     )
 }
 
@@ -373,7 +405,7 @@ pub fn run_retry(
     if run.status != "rejected" || run.reject_count >= 2 {
         return Err(AppError::InvalidInput(format!("run {} 不可重试", payload.run_id)));
     }
-    runner::spawn_retry(db_path(&app)?, payload.run_id.clone(), ks.0.clone(), llmst.0.clone());
+    runner::spawn_retry(db_path(&app)?, payload.run_id.clone(), ks.0.clone(), llmst.get());
     Ok("running".into())
 }
 
@@ -395,13 +427,13 @@ pub fn run_arbitrate(
         let engine = ToolEngine::new(ks.0.clone());
         return executor::arbitrate(
             &conn, &payload.run_id, &payload.decision, payload.note.as_deref(),
-            &engine, llmst.0.as_ref(),
+            &engine, llmst.get().as_ref(),
         );
     }
     // resume 分支后台重跑，前端可观察；runner 内会再校验一次。
     runner::spawn_arbitrate(
         db_path(&app)?, payload.run_id.clone(), payload.decision.clone(),
-        payload.note.clone(), ks.0.clone(), llmst.0.clone(),
+        payload.note.clone(), ks.0.clone(), llmst.get(),
     );
     Ok("running".into())
 }
@@ -439,7 +471,7 @@ pub fn gate_decide(
         }
         _ => {
             // 裁决已同步落库，放行后的推进交给后台线程，前端可观察色带继续长出。
-            runner::spawn_resume(db_path(&app)?, gate.run_id.clone(), ks.0.clone(), llmst.0.clone());
+            runner::spawn_resume(db_path(&app)?, gate.run_id.clone(), ks.0.clone(), llmst.get());
         }
     }
     Ok(())
@@ -457,7 +489,7 @@ pub fn dashboard_get(app: tauri::AppHandle) -> AppResult<DashboardData> {
 pub fn scheduler_tick(app: tauri::AppHandle, ks: tauri::State<'_, AppKeyStore>, llmst: tauri::State<'_, AppLlm>, ev: tauri::State<'_, AppEventSource>) -> AppResult<SchedulerTickResult> {
     let conn = open_db(&app)?;
     let engine = ToolEngine::new(ks.0.clone());
-    scheduler::tick(&conn, ev.0.as_ref(), &engine, llmst.0.as_ref())
+    scheduler::tick(&conn, ev.0.as_ref(), &engine, llmst.get().as_ref())
 }
 
 /// 注入一个假事件到进程内事件源（事件订阅触发的测试/演示入口）。
@@ -829,8 +861,10 @@ pub fn report_get(app: tauri::AppHandle) -> AppResult<EfficiencyReport> {
 /// 新增/更新一个自定义 HTTP 工具；scope 决定行为，改配置即改工具，无需动核心。
 #[tauri::command]
 pub fn tool_upsert(app: tauri::AppHandle, payload: ToolDefPayload) -> AppResult<()> {
-    if payload.id.is_empty() || !matches!(payload.scope.get("kind").and_then(|v| v.as_str()), Some("http") | Some("builtin") | Some("mcp")) {
-        return Err(AppError::InvalidInput("工具 id 不得为空，kind 需为 http/builtin/mcp".into()));
+    // http-sse 与 http 同为工具引擎支持的 kind（见 infra/tool_engine.rs 的 run 分派），
+    // 保存校验必须放行，否则后端能执行却存不进来。
+    if payload.id.is_empty() || !matches!(payload.scope.get("kind").and_then(|v| v.as_str()), Some("http") | Some("http-sse") | Some("builtin") | Some("mcp")) {
+        return Err(AppError::InvalidInput("工具 id 不得为空，kind 需为 http/http-sse/builtin/mcp".into()));
     }
     let conn = open_db(&app)?;
     let scope = serde_json::to_string(&payload.scope)
@@ -905,22 +939,108 @@ pub fn run_as_agent(
         None => gateway::current_mode().as_str(),
     };
     let run_id = executor::create_run(&conn, &sop_id, mode, "scheduler", &json!({}))?;
-    runner::spawn_run(db_path(&app)?, run_id.clone(), ks.0.clone(), llmst.0.clone());
+    runner::spawn_run(db_path(&app)?, run_id.clone(), ks.0.clone(), llmst.get());
     Ok(RunStartResult { run_id })
 }
 
+/// 读 scope.output_fields：对象 {path, note} 或字符串（整串当 path）。
+fn declared_output_fields(cfg: &serde_json::Value) -> Vec<(String, String)> {
+    let Some(arr) = cfg.get("output_fields").and_then(|v| v.as_array()) else { return vec![] };
+    arr.iter().filter_map(|v| {
+        if let Some(s) = v.as_str() {
+            let s = s.trim();
+            return if s.is_empty() { None } else { Some((s.to_string(), String::new())) };
+        }
+        let o = v.as_object()?;
+        let path = o.get("path")?.as_str()?.trim();
+        if path.is_empty() { return None; }
+        Some((path.to_string(), o.get("note").and_then(|n| n.as_str()).unwrap_or("").trim().to_string()))
+    }).collect()
+}
+
+/// 从本地工具库拼出「id / 用途 / 参数占位符 / 输出字段」清单，注入 SOP 草稿 prompt。
+/// 返回 (prompt 文本, 工具 id -> 声明的输出字段路径)，后者供语义 lint 用。
+/// 只取启用的工具；只取公开定义，不碰凭据。
+fn tool_catalog_text(conn: &rusqlite::Connection) -> AppResult<(String, HashMap<String, Vec<String>>)> {
+    let enabled = store::known_tools(conn)?;
+    let specs = store::list_tool_specs(conn)?;
+    let mut out = String::new();
+    let mut outputs: HashMap<String, Vec<String>> = HashMap::new();
+    for s in specs {
+        if !enabled.contains(&s.id) { continue; }
+        let (title, _server, desc) = store::tool_meta(conn, &s.id)?;
+        let cfg = store::tool_config(conn, &s.id)?;
+        let cfg_s = serde_json::to_string(&cfg).unwrap_or_default();
+        let mut args: Vec<String> = Vec::new();
+        let mut rest = cfg_s.as_str();
+        while let Some(i) = rest.find("{{arg:") {
+            let after = &rest[i + 6..];
+            match after.find("}}") {
+                Some(j) => {
+                    let name = &after[..j];
+                    if !name.is_empty() && !args.iter().any(|a| a == name) {
+                        args.push(name.to_string());
+                    }
+                    rest = &after[j + 2..];
+                }
+                None => break,
+            }
+        }
+        args.sort();
+        let fields = declared_output_fields(&cfg);
+        outputs.insert(s.id.clone(), fields.iter().map(|(p, _)| p.clone()).collect());
+        let fields_text = if fields.is_empty() {
+            "无（不要引用该工具的字段）".to_string()
+        } else {
+            fields.iter().map(|(p, n)| {
+                if n.is_empty() { p.clone() } else { format!("{}: {}", p, n) }
+            }).collect::<Vec<_>>().join("；")
+        };
+        out.push_str(&format!(
+            "- {}（{}，risk={}）：{}；参数：{}；输出字段：{}\n",
+            s.id,
+            title,
+            s.risk,
+            if desc.is_empty() { "无描述" } else { &desc },
+            if args.is_empty() { "无".to_string() } else { args.join(", ") },
+            fields_text
+        ));
+    }
+    if out.is_empty() {
+        out.push_str("（当前无已注册工具，不要编造工具 id）");
+    }
+    Ok((out, outputs))
+}
+
 /// 自然语言 → SOP AST 草稿（只返回，不落库）。人工确认后再调 sop_upsert。
+/// 必须 async + spawn_blocking：codebuddy-sse 用阻塞 ureq 读 SSE，最长 120s；
+/// 同步 command 跑在主线程会让窗口「未响应」。DB 读取留在调用线程，只把阻塞 LLM 调用挪走。
 #[tauri::command]
-pub fn sop_parse_text(llmst: tauri::State<'_, AppLlm>, text: String) -> AppResult<serde_json::Value> {
-    executor::parse_sop_text(&text, llmst.0.as_ref())
+pub async fn sop_parse_text(
+    app: tauri::AppHandle,
+    llmst: tauri::State<'_, AppLlm>,
+    text: String,
+) -> AppResult<SopDraftResult> {
+    let (catalog, outputs, known) = {
+        let conn = open_db(&app)?;
+        let (catalog, outputs) = tool_catalog_text(&conn)?;
+        let known = store::known_tools(&conn)?;
+        (catalog, outputs, known)
+    };
+    let llm = llmst.get(); // Arc<dyn LlmProvider>：Send + Sync，可移入 spawn_blocking
+    tauri::async_runtime::spawn_blocking(move || {
+        executor::parse_sop_text(&text, llm.as_ref(), &catalog, &outputs, &known)
+    })
+    .await
+    .map_err(|e| AppError::LlmError(format!("草稿生成任务异常退出：{}", e)))?
 }
 
 /// 当前 LLM provider 状态（名称 / 是否 mock），供 UI 如实展示。
 #[tauri::command]
 pub fn llm_status(llmst: tauri::State<'_, AppLlm>) -> serde_json::Value {
     serde_json::json!({
-        "name": llmst.0.name(),
-        "mock": llmst.0.is_mock(),
+        "name": llmst.get().name(),
+        "mock": llmst.get().is_mock(),
     })
 }
 
@@ -1033,12 +1153,13 @@ mod mcp_discovery_tests {
         assert_eq!(v["read_only"], false);
     }
 
-    // tool_upsert 的门禁已放开 kind=mcp（编译期即验证：构造 payload 不被拒）。
+    // tool_upsert 的门禁已放开 kind=mcp / http-sse（与 tool_engine run 分派一致）。
     #[test]
-    fn tool_upsert_accepts_mcp_kind_in_gate() {
-        let gate_allows = |kind: &str| matches!(kind, "http" | "builtin" | "mcp");
+    fn tool_upsert_accepts_mcp_and_http_sse_kinds_in_gate() {
+        let gate_allows = |kind: &str| matches!(kind, "http" | "http-sse" | "builtin" | "mcp");
         assert!(gate_allows("mcp"));
         assert!(gate_allows("http"));
+        assert!(gate_allows("http-sse"));
         assert!(!gate_allows("unknown"));
     }
 

@@ -10,7 +10,7 @@ use crate::domain::llm::LlmProvider;
 use crate::domain::reviewer;
 use crate::domain::sop::{effective_owner, eval_condition, NodeType, SopDefinition};
 use crate::infra::store::{self, GateState};
-use crate::models::{new_id, now_secs, AppError, AppResult};
+use crate::models::{new_id, now_secs, AppError, AppResult, SopDraftResult};
 
 /// 工具执行器：配置驱动。`scope` 是 tools.scope_json 的解析结果，
 /// 决定工具行为（builtin demo 或通用 HTTP），执行器不绑定任何具体站点。
@@ -162,9 +162,16 @@ pub fn create_run(
     let run_id = store::insert_run(conn, sop_id, sop.version, mode, trigger_by, &sop.definition)?;
 
     // 为每个节点建一条 step 行（含 start/end，便于看板展示完整路径）。
+    // seq 按执行顺序（edges BFS 拓扑序）而非 nodes 数组序——甘特图按 seq 排，
+    // 才与画布连线顺序一致（拖动节点只改 position 不改数组序，旧版会对不上）。
     // owner 由节点类型 + config.owner 决定（v0.5）：human_gate/acceptance 恒 human，
     // agent_step/mcp_tool 可被标为 human（待人确认产出），是经验放权的升级对象。
-    for (i, n) in def.nodes.iter().enumerate() {
+    let order = def.execution_order();
+    for (i, node_id) in order.iter().enumerate() {
+        let n = match def.node(node_id) {
+            Some(n) => n,
+            None => continue,
+        };
         let owner = effective_owner(n);
         let tool_ref = if n.node_type == NodeType::McpTool {
             n.config.get("tool").and_then(|v| v.as_str()).map(|s| s.to_string())
@@ -1213,41 +1220,305 @@ mod agent_step_llm_tests {
     }
 }
 
+/// SOP 草稿生成的字段规范 / 不要做清单（A+B：补上旧 prompt 缺失的语义规则）。
+const SOP_DRAFT_RULES: &str = r#"【节点字段规范】
+- mcp_tool: config.tool = 工具 id（必须来自下方清单）；config.args = 真实参数值对象，不要填占位符字面量。
+- agent_step: config.goal = 这一步要达成的目标；config.owner 可写 human|agent（默认 agent）。
+- human_gate: config.reason + config.prompt，写清要人确认什么；资金/不可逆动作必须配。
+- condition: config.expr 只作人类阅读的说明，运行时不执行；真正决定分支的是出边上的 when。出边至少一条不带 when 的默认分支兜底。
+- acceptance: config.criteria = 可求值规则字符串数组，如 steps.n1.body.result.home_status == 200；不要模糊标准。
+- start / end: config 用 {}。
+
+【字段引用规则】
+- mcp_tool 的输出固定为 {"status": <HTTP 状态码>, "body": <工具返回体>}：status 只说明工具接口调通，业务结论在 body 里（如 body.result.home_status、body.unreachable）。
+- 判据要落到 body 里的业务字段，不要只用 status（否则异常永远判不出来）；引用形如 steps.<id>.body.result.home_status。
+- 判据里引用的输出字段必须在工具清单的「输出字段」列表里；清单没列出来的字段不要写（运行时会报「字段不存在」）。不确定时只引用 status。
+- steps.<id>.<field> 引用上游节点输出；优先引用 mcp_tool 的输出。
+- agent_step 的输出来自 LLM，不保证存在；不要用它的输出做 condition / acceptance 判断。
+
+【不要做】
+- 不要自引用占位符：args 值不要写 {{arg:x}}（会变字面量导致请求失败），填真实值。
+- condition 不要所有出边都带 when（没有默认边会卡住）。
+- 不要把 HTTP 200 当成业务正常的判据（它只说明接口调通）。
+- human_gate 的异常分支不要接到要求业务正常的 acceptance：业务值没变，人工确认后仍会被判失败。异常分支直接到 end（或专门的收尾节点），acceptance 只放在正常分支。
+- 不要编造工具 id；高风险/不可逆动作必须经 human_gate。
+
+【可选顶层字段（会被保存采用）】
+- name: SOP 名称。trigger: 调度声明，如 {"type":"interval","secs":86400}、{"type":"event","event":"new_order"}；不写则用面板缺省。
+"#;
+
+/// 一份完整、结构合法的草稿范例（含默认边、可求值规则、真实 URL）。
+const SOP_DRAFT_FEWSHOT: &str = r#"{
+  "version": 1,
+  "name": "每日巡检 agentbi.tech",
+  "trigger": {"type": "interval", "secs": 86400},
+  "nodes": [
+    {"id":"n0","type":"start","config":{}},
+    {"id":"n1","type":"mcp_tool","config":{"tool":"agentbi:check","args":{"url":"https://agentbi.tech"}}},
+    {"id":"n2","type":"condition","config":{"expr":"steps.n1.body.result.home_status == 200"}},
+    {"id":"n3","type":"human_gate","config":{"reason":"异常需人工确认","prompt":"请确认是否处理本次异常"}},
+    {"id":"n4","type":"acceptance","config":{"criteria":["steps.n1.body.result.home_status == 200"]}},
+    {"id":"n5","type":"end","config":{}}
+  ],
+  "edges": [
+    {"from":"n0","to":"n1"},
+    {"from":"n1","to":"n2"},
+    {"from":"n2","to":"n3","when":"steps.n1.body.result.home_status != 200"},
+    {"from":"n2","to":"n4"},
+    {"from":"n3","to":"n5"},
+    {"from":"n4","to":"n5"}
+  ]
+}"#;
+
 /// 自然语言 → SOP AST 草稿（§3.1 sop_parse_text）：只返回草稿，不落库、不放行。
 /// 草稿仍需人工确认后走 sop_upsert；validate 检查结构合法性，未知工具Warnings 一并返回给前端提示。
+/// tool_catalog 由命令层从本地工具库拼好传入（id / 用途 / 参数），domain 层不依赖 DB。
 pub fn parse_sop_text(
     text: &str,
     llm: &dyn LlmProvider,
-) -> AppResult<serde_json::Value> {
+    tool_catalog: &str,
+    tool_outputs: &HashMap<String, Vec<String>>,
+    known_tools: &HashSet<String>,
+) -> AppResult<SopDraftResult> {
     if text.trim().is_empty() {
         return Err(AppError::InvalidInput("描述不得为空".into()));
     }
-    let prompt = format!(
-        "SOP_DRAFT: 把下面的运营需求解析成 abiFlow SOP AST（JSON）。\
-         节点类型只用 start/agent_step/mcp_tool/human_gate/condition/acceptance/end。\
-         资金/不可逆动作必须配 human_gate。需求：{}",
-        text
-    );
+    let mut prompt = String::with_capacity(2048 + tool_catalog.len());
+    prompt.push_str("SOP_DRAFT: 把下面的运营需求解析成 abiFlow SOP AST。\n");
+    prompt.push_str("只输出一个 JSON 对象（顶层含 version / nodes / edges），不要代码块、不要解释文字、不要 markdown 包裹。\n");
+    prompt.push_str("节点类型只用 start/agent_step/mcp_tool/human_gate/condition/acceptance/end。\n");
+    prompt.push_str("资金/不可逆动作必须配 human_gate。\n\n");
+    prompt.push_str("【可用工具清单（只能用这里的 id，不要编造）】\n");
+    prompt.push_str(tool_catalog);
+    prompt.push_str("\n\n");
+    prompt.push_str(SOP_DRAFT_RULES);
+    prompt.push_str("\n【正确示例（照此格式输出）】\n");
+    prompt.push_str(SOP_DRAFT_FEWSHOT);
+    prompt.push_str("\n\n需求：");
+    prompt.push_str(text.trim());
+
     let raw = llm.generate(&prompt)?;
-    // 尝试从模型输出里截取 JSON（容忍前后有说明文字）。
-    let json_str = extract_json_object(&raw)
-        .ok_or_else(|| AppError::LlmError("LLM 未返回合法 JSON 草稿".into()))?;
-    let draft: serde_json::Value = serde_json::from_str(json_str)
+    // 尝试从模型输出里截取 JSON（容忍前后有说明文字 / markdown 代码块）。
+    let json_str = extract_json_object(&raw).ok_or_else(|| {
+        // 报错带上输出片段（截断）便于诊断通用 agent 到底返回了什么，不带凭据。
+        let preview: String = raw.chars().take(200).collect();
+        AppError::LlmError(format!(
+            "LLM 未返回合法 JSON 草稿（输出前 200 字：{}）",
+            preview
+        ))
+    })?;
+    let draft: serde_json::Value = serde_json::from_str(&json_str)
         .map_err(|e| AppError::LlmError(format!("草稿 JSON 非法：{}", e)))?;
     // 结构校验（不校验工具是否已注册——草稿里可能用占位工具，交人工确认时再改）。
     let def: SopDefinition = serde_json::from_value(draft.clone())
         .map_err(|e| AppError::LlmError(format!("草稿结构不符合 AST：{}", e)))?;
     let _ = def; // 解析成功即结构基本合法
-    Ok(draft)
+    // 语义体检只提示，不阻断：用户可在界面看到警告后自行判断是否保存。
+    let warnings = lint_draft(&draft, tool_outputs, known_tools);
+    Ok(SopDraftResult { draft, warnings })
 }
 
-fn extract_json_object(s: &str) -> Option<&str> {
-    let start = s.find('{')?;
-    let end = s.rfind('}')?;
-    if end <= start {
-        return None;
+/// 从表达式中抽出所有 `steps.<id>.<path>` 引用（跳过中文说明文字里的其他冒号）。
+fn step_refs(s: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut rest = s;
+    while let Some(i) = rest.find("steps.") {
+        let after = &rest[i + 6..];
+        let mut id_end = 0usize;
+        for (j, c) in after.char_indices() {
+            if c == '.' { id_end = j; break; }
+            if !(c.is_ascii_alphanumeric() || c == '_' || c == '-') { break; }
+        }
+        if id_end == 0 { rest = after; continue; }
+        let id = &after[..id_end];
+        let start = id_end + 1;
+        let mut end = after.len();
+        for (j, c) in after[start..].char_indices() {
+            if c.is_whitespace() || matches!(c, '=' | '!' | '>' | '<' | ',' | ')' | '(' | '"' | '\'') {
+                end = start + j;
+                break;
+            }
+        }
+        if end > start {
+            out.push((id.to_string(), after[start..end].to_string()));
+        }
+        rest = &after[end..];
     }
-    Some(&s[start..=end])
+    out
+}
+
+/// 草稿语义体检（只产出 warning，不拦截保存）。
+/// tool_outputs: 工具 id -> 声明的输出字段（来自 scope.output_fields）。
+pub fn lint_draft(
+    draft: &Value,
+    tool_outputs: &HashMap<String, Vec<String>>,
+    known_tools: &HashSet<String>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(nodes) = draft.get("nodes").and_then(|v| v.as_array()) else { return out };
+    let mut ids: HashSet<String> = HashSet::new();
+    let mut node_tools: HashMap<String, String> = HashMap::new();
+
+    for n in nodes {
+        let Some(id) = n.get("id").and_then(|v| v.as_str()) else { continue };
+        ids.insert(id.to_string());
+        if n.get("type").and_then(|v| v.as_str()) != Some("mcp_tool") { continue; }
+        if let Some(t) = n.get("config").and_then(|c| c.get("tool")).and_then(|v| v.as_str()) {
+            node_tools.insert(id.to_string(), t.to_string());
+            if !known_tools.contains(t) {
+                out.push(format!("工具 {} 未注册或未启用（节点 {}）", t, id));
+            }
+        }
+        if let Some(args) = n.get("config").and_then(|c| c.get("args")).and_then(|v| v.as_object()) {
+            for (k, v) in args {
+                if let Some(s) = v.as_str() {
+                    let t = s.trim();
+                    if t.starts_with("{{arg:") && t.ends_with("}}") {
+                        out.push(format!("节点 {} 的 args.{} 用了自引用占位符 {}，会变成字面量", id, k, s));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut exprs: Vec<String> = Vec::new();
+    for n in nodes {
+        let cfg = n.get("config");
+        if let Some(e) = cfg.and_then(|c| c.get("expr")).and_then(|v| v.as_str()) {
+            exprs.push(e.to_string());
+        }
+        if let Some(criteria) = cfg.and_then(|c| c.get("criteria")).and_then(|v| v.as_array()) {
+            for c in criteria {
+                if let Some(e) = c.as_str() { exprs.push(e.to_string()); }
+            }
+        }
+    }
+    if let Some(edges) = draft.get("edges").and_then(|v| v.as_array()) {
+        for e in edges {
+            if let Some(w) = e.get("when").and_then(|v| v.as_str()) { exprs.push(w.to_string()); }
+        }
+    }
+
+    for expr in &exprs {
+        for (sid, path) in step_refs(expr) {
+            if !ids.contains(&sid) {
+                out.push(format!("引用了不存在的步骤 {}（{}）", sid, expr));
+                continue;
+            }
+            if path == "status" || path == "body" { continue; } // 工具输出固定含这两个顶层字段
+            if let Some(tool) = node_tools.get(&sid) {
+                let ok = tool_outputs.get(tool).map(|fields| {
+                    fields.iter().any(|f| {
+                        f == &path
+                            || f.starts_with(format!("{}.", path).as_str())
+                            || path.starts_with(format!("{}.", f).as_str())
+                    })
+                }).unwrap_or(false);
+                if !ok {
+                    out.push(format!(
+                        "步骤 {}（工具 {}）未声明输出字段 {}，运行时可能报「字段不存在」",
+                        sid, tool, path
+                    ));
+                }
+            }
+        }
+    }
+
+    if let Some(edges) = draft.get("edges").and_then(|v| v.as_array()) {
+        for n in nodes {
+            if n.get("type").and_then(|v| v.as_str()) != Some("condition") { continue; }
+            let id = n.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let has_default = edges.iter().any(|e| {
+                e.get("from").and_then(|v| v.as_str()) == Some(id) && e.get("when").is_none()
+            });
+            if !has_default {
+                out.push(format!("condition 节点 {} 没有无 when 的默认边，可能卡住", id));
+            }
+        }
+    }
+    out
+}
+
+/// 从模型输出里提取所有合法 JSON 对象候选。兼容通用 agent（如 codebuddy-sse）的 markdown：
+/// 1) ```json / ``` 代码块里的内容；2) 花括号配对找完整对象（跳过字符串内的括号）。
+/// 避免 find('{')/rfind('}') 把说明文字里的 {..} 或尾部文字一起截进来导致解析失败。
+fn extract_json_objects(s: &str) -> Vec<String> {
+    fn try_parse(candidate: &str) -> Option<String> {
+        let v: serde_json::Value = serde_json::from_str(candidate).ok()?;
+        if v.is_object() {
+            Some(candidate.to_string())
+        } else {
+            None
+        }
+    }
+
+    let mut out: Vec<String> = Vec::new();
+    // 1) 代码块：```json ... ``` 或裸 ``` ... ```
+    let mut rest = s;
+    while let Some(open) = rest.find("```") {
+        let after_open = &rest[open + 3..];
+        let body_start = after_open.find('\n').map(|i| i + 1).unwrap_or(0);
+        let body = &after_open[body_start..];
+        if let Some(close) = body.find("```") {
+            if let Some(hit) = try_parse(body[..close].trim()) {
+                out.push(hit);
+            }
+            rest = &body[close + 3..];
+        } else {
+            break;
+        }
+    }
+
+    // 2) 花括号配对：从每个 '{' 起找配对结束（跳过字符串内的括号），逐个试解析。
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'{' {
+            let mut depth = 0i32;
+            let mut in_string = false;
+            let mut escaped = false;
+            let mut j = i;
+            while j < bytes.len() {
+                let c = bytes[j];
+                if in_string {
+                    if escaped {
+                        escaped = false;
+                    } else if c == b'\\' {
+                        escaped = true;
+                    } else if c == b'"' {
+                        in_string = false;
+                    }
+                } else {
+                    match c {
+                        b'"' => in_string = true,
+                        b'{' => depth += 1,
+                        b'}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                if let Some(hit) = try_parse(&s[i..=j]) {
+                                    out.push(hit);
+                                }
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                j += 1;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// 从候选里挑最像 SOP 草稿的（含 nodes+edges），否则退回第一个对象。
+fn extract_json_object(s: &str) -> Option<String> {
+    let mut cands = extract_json_objects(s);
+    if let Some(pos) = cands.iter().position(|c| c.contains("\"nodes\"") && c.contains("\"edges\"")) {
+        return Some(cands.remove(pos));
+    }
+    cands.into_iter().next()
 }
 
 #[cfg(test)]
@@ -1257,20 +1528,119 @@ mod sop_parse_tests {
     use crate::infra::db;
 
     #[test]
+    fn extract_json_object_handles_markdown_codeblock() {
+        let raw = "好的，这是草稿：\n```json\n{\"version\":1,\"nodes\":[],\"edges\":[]}\n```\n希望有帮助。";
+        let got = extract_json_object(raw).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&got).unwrap()["version"], 1);
+    }
+
+    #[test]
+    fn extract_json_object_handles_text_with_brace_examples() {
+        // 说明文字里有一个 {..} 示例，真正的草稿在后面——旧 find/rfind 会截错。
+        let raw = "先说明格式 {\"type\":\"message\"}，然后给草稿：\n{\"version\":1,\"nodes\":[],\"edges\":[]}\n完。";
+        let got = extract_json_object(raw).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&got).unwrap()["version"], 1);
+    }
+
+    #[test]
+    fn extract_json_object_skips_braces_inside_strings() {
+        // 字符串值里的 { } 不能被当成对象边界。
+        let raw = "前缀 {\"note\":\"a { b } c\",\"version\":1} 后缀";
+        let got = extract_json_object(raw).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&got).unwrap();
+        assert_eq!(v["note"], "a { b } c");
+        assert_eq!(v["version"], 1);
+    }
+
+    /// 捕获 prompt 的假 provider：验证工具清单 / 字段规范 / few-shot 都进了 prompt。
+    struct PromptCapture {
+        seen: std::sync::Mutex<String>,
+    }
+    impl LlmProvider for PromptCapture {
+        fn name(&self) -> &str { "capture" }
+        fn is_mock(&self) -> bool { true }
+        fn generate(&self, prompt: &str) -> AppResult<String> {
+            *self.seen.lock().unwrap() = prompt.to_string();
+            Ok(json!({
+                "version": 1,
+                "nodes": [
+                    {"id":"n0","type":"start","config":{}},
+                    {"id":"n1","type":"end","config":{}}
+                ],
+                "edges": [{"from":"n0","to":"n1"}]
+            }).to_string())
+        }
+    }
+
+    #[test]
+    fn prompt_includes_tool_catalog_rules_and_fewshot() {
+        let cap = PromptCapture { seen: std::sync::Mutex::new(String::new()) };
+        let _ = parse_sop_text(
+            "每日检查异常订单",
+            &cap,
+            "- agentbi:check（只读检查）：参数 url，输出字段：body.result.home_status",
+            &HashMap::new(),
+            &HashSet::new(),
+        ).unwrap();
+        let p = cap.seen.lock().unwrap().clone();
+        assert!(p.contains("agentbi:check"), "工具清单须进 prompt");
+        assert!(p.contains("【节点字段规范】"), "字段规范须进 prompt");
+        assert!(p.contains("【字段引用规则】"), "字段引用规则须进 prompt");
+        assert!(p.contains("【不要做】"), "不要做清单须进 prompt");
+        assert!(p.contains("{{arg:x}}"), "占位符禁自引用规则须原样进 prompt");
+        assert!(p.contains("真正决定分支的是出边上的 when"), "expr 不执行的说明须进 prompt");
+        assert!(p.contains("status 只说明工具接口调通"), "status 语义须进 prompt");
+        assert!(p.contains("body.result.home_status"), "业务字段判据示例须进 prompt");
+        assert!(!p.contains("steps.n1.status == 200"), "不得再教只用 HTTP status 的判据");
+        assert!(p.contains("异常分支不要接到要求业务正常的 acceptance"), "human_gate 分支规则须进 prompt");
+        assert!(p.contains("\"from\":\"n3\",\"to\":\"n5\""), "few-shot 的异常分支须直达 end");
+        assert!(p.contains("每日巡检 agentbi.tech"), "few-shot 须进 prompt");
+        assert!(p.ends_with("需求：每日检查异常订单"), "需求须在 prompt 末尾");
+    }
+
+    #[test]
     fn parse_text_returns_structural_draft_not_persisted() {
         let c = db::open_in_memory().unwrap();
         let before = store::list_sops(&c, false).unwrap().len();
-        let draft = parse_sop_text("每日检查异常订单", &MockProvider).unwrap();
-        assert_eq!(draft["version"], 1);
-        assert!(draft["nodes"].as_array().unwrap().len() >= 3);
+        let r = parse_sop_text(
+            "每日检查异常订单", &MockProvider, "", &HashMap::new(), &HashSet::new()
+        ).unwrap();
+        assert_eq!(r.draft["version"], 1);
+        assert!(r.draft["nodes"].as_array().unwrap().len() >= 3);
         let after = store::list_sops(&c, false).unwrap().len();
         assert_eq!(before, after, "草稿不得落库");
-        assert_eq!(draft["_mock"], true);
+        assert_eq!(r.draft["_mock"], true);
     }
 
     #[test]
     fn empty_input_rejected() {
-        assert!(parse_sop_text("  ", &MockProvider).is_err());
+        assert!(parse_sop_text("  ", &MockProvider, "", &HashMap::new(), &HashSet::new()).is_err());
+    }
+
+    #[test]
+    fn lint_flags_undeclared_field_unknown_tool_and_missing_default_edge() {
+        let draft = json!({
+            "version": 1,
+            "nodes": [
+                {"id":"n0","type":"start","config":{}},
+                {"id":"n1","type":"mcp_tool","config":{"tool":"agentbi:batchexists","args":{"url":"{{arg:url}}"}}},
+                {"id":"n2","type":"condition","config":{"expr":"steps.n1.body.exists == true"}},
+                {"id":"n3","type":"end","config":{}}
+            ],
+            "edges": [{"from":"n0","to":"n1"},{"from":"n1","to":"n2"},{"from":"n2","to":"n3","when":"steps.n1.body.exists == true"}]
+        });
+        let mut outputs = HashMap::new();
+        outputs.insert("agentbi:batchexists".to_string(), vec!["body.result.exists".to_string()]);
+        let known: HashSet<String> = ["agentbi:batchexists".to_string()].into_iter().collect();
+        let warnings = lint_draft(&draft, &outputs, &known);
+        assert!(warnings.iter().any(|w| w.contains("未声明输出字段")), "未声明字段须报出：{:?}", warnings);
+        assert!(warnings.iter().any(|w| w.contains("自引用占位符")), "自引用须报出：{:?}", warnings);
+        assert!(warnings.iter().any(|w| w.contains("默认边")), "缺默认边须报出：{:?}", warnings);
+
+        // 字段在契约里声明后不再报该警告。
+        outputs.insert("agentbi:batchexists".to_string(), vec!["body.exists".to_string()]);
+        let clean = lint_draft(&draft, &outputs, &known);
+        assert!(!clean.iter().any(|w| w.contains("未声明输出字段")), "已声明字段不应报：{:?}", clean);
     }
 
     // ---- 验收打回两轮 → 人工仲裁（§5 状态机）----

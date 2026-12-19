@@ -51,8 +51,9 @@ fn parse_verdict(text: &str) -> Option<bool> {
 }
 
 /// 评审一条验收标准：
-/// - 字符串 / 未指定 mode：先按规则表达式求值（rule）；求不出来（模糊标准）才交 LLM。
-/// - 对象且 mode=llm：强制 LLM 核实。
+/// - 字符串 / 未指定 mode：**只按规则表达式求值**（rule）；求不出来判 false + note 留痕，
+///   绝不隐式调 LLM（防写错 criteria 的 SOP 偷偷打 LLM / 撞 429）。
+/// - 对象且 mode=llm：显式声明才走 LLM 核实。
 ///
 /// LLM 通道只喂脱敏后的上游输出，不编数、不下合规判定；结论标注 provider/mock。
 pub fn review(
@@ -61,19 +62,38 @@ pub fn review(
     llm: &dyn LlmProvider,
 ) -> AppResult<ReviewVerdict> {
     let text = criterion_text(criterion).unwrap_or("").trim();
+    let is_forced_llm = forced_llm(criterion).is_some();
 
-    // 1) 规则通道：非强制 LLM 时先试表达式求值。
-    if forced_llm(criterion).is_none() && !text.is_empty() {
-        if let Ok(passed) = eval_condition(text, outputs) {
+    // 1) 规则通道：非强制 LLM 时只做规则求值；求不出判 false + 留痕，不回退 LLM。
+    if !is_forced_llm {
+        if text.is_empty() {
             return Ok(ReviewVerdict {
-                passed,
+                passed: false,
                 checked_by: "rule",
-                note: String::new(),
+                note: "验收标准为空，无法核实".into(),
             });
+        }
+        match eval_condition(text, outputs) {
+            Ok(passed) => {
+                return Ok(ReviewVerdict {
+                    passed,
+                    checked_by: "rule",
+                    note: String::new(),
+                });
+            }
+            Err(e) => {
+                // 规则求不出（写错 step id / 字段 / 模糊标准）→ 判 false 要求修正，
+                // 不静默放过、不偷偷调 LLM。想用 LLM 必须显式 mode=llm。
+                return Ok(ReviewVerdict {
+                    passed: false,
+                    checked_by: "rule",
+                    note: format!("规则无法求值，判失败（需修正为可求值的表达式，或显式 mode=llm）：{}", e),
+                });
+            }
         }
     }
 
-    // 2) LLM 通道：模糊标准或显式 mode=llm。
+    // 2) LLM 通道：仅显式 mode=llm（此时 text 必非空，forced_llm 已校验）。
     if text.is_empty() {
         return Ok(ReviewVerdict {
             passed: false,
@@ -162,8 +182,8 @@ mod tests {
     }
 
     #[test]
-    fn vague_criterion_uses_llm_and_parses_bool() {
-        // 模糊标准（规则无法求值）→ LLM，解析 {"passed":true}
+    fn vague_criterion_defaults_to_rule_fail_no_llm_call() {
+        // 模糊标准（规则无法求值）→ 判 false + 留痕，绝不隐式调 LLM（治本：防偷跑 LLM/撞 429）。
         let c = json!("金额与后台一致");
         let calls = Arc::new(AtomicUsize::new(0));
         let llm = FixedProvider {
@@ -172,10 +192,10 @@ mod tests {
             mock: false,
         };
         let v = review(&c, &outputs(), &llm).unwrap();
-        assert_eq!(v.checked_by, "llm");
-        assert!(v.passed);
-        assert!(v.note.contains("逐项核对一致"));
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "应调用 LLM 一次");
+        assert_eq!(v.checked_by, "rule");
+        assert!(!v.passed, "规则无法求值应判失败");
+        assert!(v.note.contains("规则无法求值"), "note 应说明需修正或显式 mode=llm");
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "隐式标准不得调用 LLM");
     }
 
     #[test]
@@ -195,9 +215,9 @@ mod tests {
     }
 
     #[test]
-    fn llm_failure_defaults_to_fail() {
-        // LLM 回复无法解析 → 判 false（不轻信），保守。
-        let c = json!("相关性判断");
+    fn explicit_mode_llm_failure_defaults_to_fail() {
+        // 显式 mode=llm 且回复无法解析 → 判 false（不轻信），保守。
+        let c = json!({"criterion": "相关性判断", "mode": "llm"});
         let llm = FixedProvider {
             answer: "无法判断".into(),
             calls: Arc::new(AtomicUsize::new(0)),
@@ -210,7 +230,7 @@ mod tests {
 
     #[test]
     fn mock_provider_marked_in_note() {
-        let c = json!("模糊标准");
+        let c = json!({"criterion": "模糊标准", "mode": "llm"});
         let v = review(&c, &outputs(), &MockProvider).unwrap();
         assert_eq!(v.checked_by, "llm");
         assert!(v.note.contains("mock"), "mock 结论须标注");

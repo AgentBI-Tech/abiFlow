@@ -428,12 +428,19 @@ export function configSet(key: string, value: string): Promise<void> {
 // LLM 配置直写 llm.env：apiKey=null 保留原值、"" 清除、字符串写入。
 // get 响应只含 hasApiKey 布尔，不含 key 明文。
 export type LlmConfig = { provider: string; host: string; model: string; apiKey: string | null };
-export type LlmConfigInfo = { provider: string; host: string; model: string; hasApiKey: boolean };
+export type LlmConfigInfo = { provider: string; host: string; model: string; hasApiKey: boolean; codebuddyHost: string };
 export function llmConfigGet(): Promise<LlmConfigInfo> {
   return invoke("llm_config_get");
 }
 export function llmConfigSet(cfg: LlmConfig): Promise<string[]> {
   return invoke("llm_config_set", { payload: cfg });
+}
+// 只切 provider / 只改 codebuddy host——各 provider 参数互不覆盖，立即生效。
+export function llmSetProvider(provider: string): Promise<string[]> {
+  return invoke("llm_set_provider", { provider });
+}
+export function llmCodebuddyHostSet(host: string): Promise<string[]> {
+  return invoke("llm_codebuddy_host_set", { host });
 }
 export type McpServerInfo = { id: string; command: string; args: string[]; note: string; transport: string; url: string; env: string[] };
 export function mcpServerList(): Promise<McpServerInfo[]> {
@@ -489,7 +496,10 @@ export function m2ImportPreset(manifest: Record<string, unknown>, credentials: {
 export function m2Import(manifest: Record<string, unknown>): Promise<string[]> {
   return invoke("m2_import", { manifest });
 }
-export function sopParseText(text: string): Promise<Record<string, unknown>> {
+export function sopParseText(text: string): Promise<{
+  draft: Record<string, unknown>;
+  warnings: string[];
+}> {
   return invoke("sop_parse_text", { text });
 }
 

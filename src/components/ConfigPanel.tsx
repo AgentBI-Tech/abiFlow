@@ -53,7 +53,7 @@ export default function ConfigPanel({ onError, lang, onLangChange }: { onError: 
       const apiKey = clearKey ? "" : (key || null);
       await llmConfigSet({ provider: llm.provider, host: llm.host, model: llm.model, apiKey });
       await load();
-      setSavedMsg(clearKey ? L("API key 已清除，需重启生效") : L("已保存，需重启生效"));
+      setSavedMsg(clearKey ? L("API key 已清除，立即生效") : L("已保存，立即生效"));
       onError("");
     } catch (e) { onError(errMessage(e)); }
     finally { setBusy(""); }
@@ -80,8 +80,8 @@ export default function ConfigPanel({ onError, lang, onLangChange }: { onError: 
       </section>
 
       <section className="card" data-testid="llm-config">
-        <h2>{L("LLM 配置（写入 llm.env，重启生效）")}</h2>
-        <p className="sub-row">{L("四项都直接写入 llm.env（权限 600）。密钥不在此显示、不进 config.json 或日志；保存后立即落盘，需重启 abiFlow 生效。")}</p>
+        <h2>{L("LLM 配置（写入 llm.env，立即生效）")}</h2>
+        <p className="sub-row">{L("四项都直接写入 llm.env（权限 600）。密钥不在此显示、不进 config.json 或日志；保存后立即落盘并重建 provider，无需重启。")}</p>
         <label className="stack">{L("provider")}
           <input value={llm.provider} placeholder={L("ollama / openai-compatible / 留空=Mock")}
             onChange={(e) => setLlm((d) => ({ ...d, provider: e.target.value }))} />
