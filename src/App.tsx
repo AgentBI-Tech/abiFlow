@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react
 import { listen } from "@tauri-apps/api/event";
 import {
   LayoutDashboard, Workflow, Wrench, Puzzle, BookOpen, Sparkles, Settings2, LogIn, UserRound, LockKeyhole, ChevronDown, ChartNoAxesCombined,
-  ListTree, Pencil, Eye, Columns3, FilePlus2, Trash2, CalendarClock, Square, LayoutGrid,
+  ListTree, Pencil, Eye, Columns3, FilePlus2, Trash2, CalendarClock, Square, LayoutGrid, GripVertical,
 } from "lucide-react";
 import ToolsPanel from "./components/ToolsPanel";
 import StageSelect, { StageBadge } from "./components/StageSelect";
@@ -20,6 +20,7 @@ import SopCanvas from "./components/SopCanvas";
 import SopLaneCanvas from "./components/SopLaneCanvas";
 import SopEditor from "./components/SopEditor";
 import BoardPanel from "./components/BoardPanel";
+import RunTimeline from "./components/RunTimeline";
 import RunGantt from "./components/RunGantt";
 import StepResultPanel, { stepBrief } from "./components/StepResultPanel";
 import abiLogo from "./assets/abilogo.svg";
@@ -27,12 +28,8 @@ import {
   configGet,
   dashboardGet,
   errMessage,
-  gateDecide,
   runGet,
   runList,
-  runArbitrate,
-  runControl,
-  runRetry,
   runStart,
   runAsAgent,
   canManageGrants,
@@ -87,6 +84,14 @@ const SOP_MODES = [
   { key: "read", label: "只读", icon: Eye },
   { key: "lane", label: "泳道", icon: Columns3 },
   { key: "schedule", label: "sop调度", icon: CalendarClock },
+] as const;
+
+// 运营看板视图切换：时间线排首位，头部与全屏悬浮条共用。
+const BOARD_VIEWS = [
+  { key: "timeline", label: "时间线" },
+  { key: "board", label: "看板·状态机" },
+  { key: "gantt", label: "甘特图" },
+  { key: "lane", label: "泳道图" },
 ] as const;
 
 // 固定调度间隔快捷项（秒），cron 表达式另行输入。
@@ -222,7 +227,7 @@ export default function App() {
   const [dateDraft, setDateDraft] = useState<Record<string, string>>({});
 
   // 运营看板：左上视图、右上按日期范围统计 + SOP 下拉选择。
-  const [boardView, setBoardView] = useState<"board" | "gantt" | "lane">("board");
+  const [boardView, setBoardView] = useState<"board" | "timeline" | "gantt" | "lane">("timeline");
   const [boardRuns, setBoardRuns] = useState<RunRow[]>([]);
   const [dateFrom, setDateFrom] = useState(() => dayStr(Date.now() / 1000));
   const [dateTo, setDateTo] = useState(() => dayStr(Date.now() / 1000));
@@ -231,6 +236,35 @@ export default function App() {
   const [pickerPos, setPickerPos] = useState<{ top: number; left: number } | null>(null);
   const pickerBtnRef = useRef<HTMLButtonElement | null>(null);
   const [contentFull, setContentFull] = useState(false);
+  // 全屏悬浮条位置：初始右上，按住空白处可鼠标拖动，限制在视口内。
+  const [barPos, setBarPos] = useState<{ left: number; top: number } | null>(null);
+  const [barDragging, setBarDragging] = useState(false);
+  const dragRef = useRef<{ dx: number; dy: number } | null>(null);
+  useEffect(() => {
+    if (!barDragging) return;
+    function onMove(e: globalThis.MouseEvent) {
+      const d = dragRef.current;
+      if (!d) return;
+      setBarPos({
+        left: Math.max(0, Math.min(window.innerWidth - 120, e.clientX - d.dx)),
+        top: Math.max(0, Math.min(window.innerHeight - 40, e.clientY - d.dy)),
+      });
+    }
+    function onUp() { dragRef.current = null; setBarDragging(false); }
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }, [barDragging]);
+  function onBarDown(e: MouseEvent<HTMLDivElement>) {
+    if ((e.target as HTMLElement).closest("button")) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    dragRef.current = { dx: e.clientX - rect.left, dy: e.clientY - rect.top };
+    setBarPos({ left: rect.left, top: rect.top });
+    setBarDragging(true);
+  }
   // 运行时结果面板：展开偏好存 localStorage（默认展开）；手动点选步骤后暂停自动跟随。
   const [resultPanelOpen, setResultPanelOpen] = useState(() => localStorage.getItem("abiflow.resultPanel") !== "0");
   const [selectedStepId, setSelectedStepId] = useState("");
@@ -394,6 +428,28 @@ export default function App() {
     });
   }
 
+  // 人工操作已移入结果面板：有待处理人工门时自动展开（同 run 同组门只自动展开一次，
+  // 用户手动关闭后不再弹出；切到新的待处理门会重新展开）。
+  const autoOpenedGateKey = useRef("");
+  useEffect(() => {
+    const detail = ganttDetail;
+    if (!detail) return;
+    const pending = detail.gates.filter((g) => g.decidedAt === null);
+    if (!pending.length) return;
+    const key = `${detail.run.id}:${pending.map((g) => g.id).join(",")}`;
+    if (autoOpenedGateKey.current === key) return;
+    autoOpenedGateKey.current = key;
+    setResultPanelOpen(true);
+  }, [ganttDetail]);
+
+  // 结果面板内的人工操作：执行后刷新当前 run 详情，再走 act 的全局 refresh。
+  async function panelAct(label: string, fn: () => Promise<unknown>) {
+    await act(label, async () => {
+      await fn();
+      if (activeGanttId) setGanttDetail(await runGet(activeGanttId));
+    });
+  }
+
   // 手动点选步骤：选中它并暂停自动跟随；点面板的「跟随运行」可恢复。
   function selectStep(id: string) {
     setSelectedStepId(id);
@@ -538,6 +594,11 @@ export default function App() {
     <div className={`app-root${contentFull ? " content-full" : ""}`} data-app="abiflow">
       {/* 顶部导航 bar：logo + 产品名 + 全局状态 */}
       <header className="app-topbar">
+        <svg className="app-topbar-art" viewBox="0 0 1400 52" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+          <path d="M-40 40 C 180 4, 320 54, 560 22 S 920 2, 1440 36" fill="none" stroke="currentColor" strokeWidth="1.4" opacity=".16" />
+          <path d="M-40 48 C 200 18, 360 60, 620 30 S 980 14, 1440 44" fill="none" stroke="currentColor" strokeWidth="1" opacity=".11" />
+          <path d="M-40 30 C 240 52, 420 8, 700 34 S 1120 52, 1440 20" fill="none" stroke="currentColor" strokeWidth=".8" opacity=".07" />
+        </svg>
         <div className="app-brand">
           <span className="app-brand-mark" aria-hidden="true"><img src={abiLogo} alt="" /></span>
           <span className="app-brand-name">abiFlow</span>
@@ -545,7 +606,7 @@ export default function App() {
         </div>
         <div className="app-topbar-right">
           <span className="app-topbar-tag">{tr("app.tagline", L("扫描·优化·运营"))}</span>
-          <span className="app-topbar-tag">agentbi.tech</span>
+          <span className="app-topbar-tag app-topbar-tag-art">agentbi.tech</span>
         </div>
       </header>
 
@@ -568,14 +629,13 @@ export default function App() {
             })}
           </nav>
           <div className="app-user">
-            <span className="app-user-avatar" aria-hidden="true">👤</span>
-            <span className="app-user-label" data-user-label="1" title={currentUser ? `${currentUser.displayName}（@${currentUser.username}）· ${currentUser.role}` : tr("app.anonymous", "未登录")}>
-              {currentUser ? `${currentUser.displayName} · ${currentUser.role}` : tr("app.anonymous", "未登录")}
-            </span>
             <button className="app-user-login" onClick={() => setTab("user")} title={L("用户与权限")}>
               {currentUser ? <UserRound size={13} /> : <LogIn size={13} />}
               {currentUser ? tr("app.manage", "管理") : tr("app.login", "登录")}
             </button>
+            <span className="app-user-label" data-user-label="1" title={currentUser ? `${currentUser.displayName}（@${currentUser.username}）· ${currentUser.role}` : tr("app.anonymous", "未登录")}>
+              {currentUser ? `${currentUser.displayName} · ${currentUser.role}` : tr("app.anonymous", "未登录")}
+            </span>
           </div>
         </aside>
 
@@ -730,9 +790,9 @@ export default function App() {
           <section className="card board-header" data-testid="board-header">
             <div className="board-header-left">
               <div className="board-view-switch" role="tablist" aria-label={L("看板视图")}>
-                <button className={boardView === "board" ? "tab on" : "tab"} onClick={() => setBoardView("board")}>{L("看板·状态机")}</button>
-                <button className={boardView === "gantt" ? "tab on" : "tab"} onClick={() => setBoardView("gantt")}>{L("时间·甘特图")}</button>
-                <button className={boardView === "lane" ? "tab on" : "tab"} onClick={() => setBoardView("lane")}>{L("泳道图")}</button>
+                {BOARD_VIEWS.map((v) => (
+                  <button key={v.key} className={boardView === v.key ? "tab on" : "tab"} onClick={() => setBoardView(v.key)}>{L(v.label)}</button>
+                ))}
               </div>
             </div>
             <div className="board-header-right">
@@ -896,6 +956,14 @@ export default function App() {
           {boardView === "board" && (
             <BoardPanel runs={scopedRuns} onOpen={openRun} activeStatus={ganttDetail?.run.status ?? null} />
           )}
+          {boardView === "timeline" && (
+            <RunTimeline
+              steps={activeSopId && ganttDetail?.run.sopId === activeSopId ? ganttDetail.steps : []}
+              sopName={activeSop?.name ?? L("选择 SOP")}
+              selectedStepId={selectedStepId}
+              onSelectStep={(s) => { selectStep(s.id); setResultPanelOpen(true); }}
+            />
+          )}
           {boardView === "gantt" && (
             <section className="card board-gantt" data-testid="board-gantt">
               {!ganttDetail || ganttDetail.run.id !== activeGanttId ? (
@@ -915,38 +983,6 @@ export default function App() {
                   {ganttDetail.run.note?.includes(ERROR_NOTE_MARK) && (
                     <p className="err" data-testid="run-error">{ganttDetail.run.note}</p>
                   )}
-                  {(() => {
-                    const pending = ganttDetail.gates.filter((g) => g.decidedAt === null);
-                    if (!pending.length) return null;
-                    const reasonZh: Record<string, string> = {
-                      anomaly_review: L("异常清单审核"), pause: L("暂停确认"), takeover: L("人工接管确认"),
-                      acceptance: L("验收确认"),
-                    };
-                    return (
-                      <div className="stack gantt-action-box gate-top" data-testid="gate-approve-box">
-                        <h3>{L("待你处理")} · {pending.length} {L("个人工门")}</h3>
-                        <p className="sub-row">{L("危险操作（退款 / 补发 / 补偿）必须在这里由人确认；批准或驳回后，流程才会继续。")}</p>
-                        {pending.map((g) => (
-                          <div className="gate-card" key={g.id} data-gate-id={g.id}>
-                            <div className="row">
-                              <strong>{reasonZh[g.reason] ?? g.reason}</strong>
-                              <span className="ver">{L("步骤")} {g.stepId}</span>
-                            </div>
-                            <p className="sub-row">{g.prompt}</p>
-                            <div className="row actions">
-                              <button disabled={!!busy} data-gate-action="approve"
-                                onClick={() => act(L("批准"), async () => { await gateDecide(g.id, "approve", arbNote || undefined); setGanttDetail(await runGet(ganttDetail.run.id)); })}>{L("批准通过")}</button>
-                              <button disabled={!!busy} data-gate-action="reject"
-                                onClick={() => act(L("驳回"), async () => { await gateDecide(g.id, "reject", arbNote || undefined); setGanttDetail(await runGet(ganttDetail.run.id)); })}>{L("驳回")}</button>
-                            </div>
-                          </div>
-                        ))}
-                        <label className="stack">{L("批准 / 驳回说明（可选，留痕）")}
-                          <input value={arbNote} onChange={(e) => setArbNote(e.target.value)} placeholder={L("写明理由")} />
-                        </label>
-                      </div>
-                    );
-                  })()}
                   <RunGantt detail={ganttDetail} onSelectStep={(s) => selectStep(s.id)} />
                   <details className="steps-fold">
                     <summary>{L("步骤明细（")}{ganttDetail.steps.length}）</summary>
@@ -969,60 +1005,6 @@ export default function App() {
                     ))}
                     {ganttDetail.acceptance.length === 0 && <li className="empty">{L("无验收项")}</li>}
                   </ul>
-                  {(ganttDetail.run.status === "rejected" || ganttDetail.run.status === "review") && (
-                    <div className="stack gantt-action-box" data-testid="arbitration-box">
-                      <label className="stack">{L("仲裁/重试说明（可选，留痕）")}
-                        <input value={arbNote} onChange={(e) => setArbNote(e.target.value)} placeholder={L("写明理由")} />
-                      </label>
-                      <div className="row actions">
-                        {ganttDetail.run.status === "rejected" && (
-                          <button disabled={!!busy} onClick={() => act(L("重试"), async () => { await runRetry(ganttDetail.run.id); setGanttDetail(await runGet(ganttDetail.run.id)); })}>
-                            {L("重试（第 2 轮）")}
-                          </button>
-                        )}
-                        {ganttDetail.run.status === "review" && (
-                          <>
-                            <button disabled={!!busy} onClick={() => act(L("仲裁放行"), async () => { await runArbitrate(ganttDetail.run.id, "resume", arbNote || undefined); setGanttDetail(await runGet(ganttDetail.run.id)); })}>
-                              {L("仲裁放行")}
-                            </button>
-                            <button disabled={!!busy} onClick={() => act(L("仲裁失败"), async () => { await runArbitrate(ganttDetail.run.id, "fail", arbNote || undefined); setGanttDetail(await runGet(ganttDetail.run.id)); })}>
-                              {L("仲裁失败")}
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                  {!["done", "failed", "cancelled"].includes(ganttDetail.run.status) && (
-                    <div className="stack gantt-action-box" data-testid="control-box">
-                      <h3>{L("人工干预（保留上下文）")}</h3>
-                      <p className="sub-row">{L("接管把当前步交给人工；改路径只改本次 run 的剩余节点。暂停 / 恢复只放行「暂停门」，不绕过真实人工门——真实人工门请在上方批准。")}</p>
-                      <label className="stack">{L("改路径目标节点 id（当前步骤见上方步骤列表）")}
-                        <input value={pathTarget} onChange={(e) => setPathTarget(e.target.value)} placeholder={L("如 n3")} />
-                      </label>
-                      <div className="row actions">
-                        {["running", "pending"].includes(ganttDetail.run.status) && (
-                          <button disabled={!!busy} onClick={() => act(L("暂停"), async () => { await runControl(ganttDetail.run.id, "pause"); setGanttDetail(await runGet(ganttDetail.run.id)); })}>{L("暂停")}</button>
-                        )}
-                        {ganttDetail.run.status === "wait_human" &&
-                          (() => {
-                            const pending = ganttDetail.gates.filter((g) => g.decidedAt === null);
-                            const onlyPause = pending.length === 0 || pending.every((g) => g.reason === "pause");
-                            return onlyPause ? (
-                              <button disabled={!!busy} onClick={() => act(L("恢复"), async () => { await runControl(ganttDetail.run.id, "resume", undefined, arbNote || undefined); setGanttDetail(await runGet(ganttDetail.run.id)); })}>{L("恢复（暂停门）")}</button>
-                            ) : (
-                              <span className="sub-row">{L("有真实人工门待批准，「恢复」不可用——请在上方批准。")}</span>
-                            );
-                          })()}
-                        <button disabled={!!busy} onClick={() => act(L("接管"), async () => { await runControl(ganttDetail.run.id, "takeover", undefined, arbNote || undefined); setGanttDetail(await runGet(ganttDetail.run.id)); })}>{L("接管当前步")}</button>
-                        {ganttDetail.steps.some((s) => s.nodeType === "acceptance" && s.status !== "done") && (
-                          <button data-testid="skip-acceptance" disabled={!!busy}
-                            onClick={() => act(L("跳过验收"), async () => { await runControl(ganttDetail.run.id, "skip_step", undefined, arbNote || undefined); setGanttDetail(await runGet(ganttDetail.run.id)); })}>{L("跳过验收")}</button>
-                        )}
-                        <button disabled={!!busy} onClick={() => act(L("改路径"), async () => { await runControl(ganttDetail.run.id, "change_path", pathTarget, arbNote || undefined); setGanttDetail(await runGet(ganttDetail.run.id)); })}>{L("改路径")}</button>
-                      </div>
-                    </div>
-                  )}
                 </>
               )}
             </section>
@@ -1045,6 +1027,13 @@ export default function App() {
                 onClose={toggleResultPanel}
                 acceptance={ganttDetail?.acceptance ?? []}
                 gates={ganttDetail?.gates ?? []}
+                detail={ganttDetail?.run.id === activeGanttId ? ganttDetail : null}
+                busy={busy}
+                arbNote={arbNote}
+                onArbNote={setArbNote}
+                onAct={panelAct}
+                pathTarget={pathTarget}
+                onPathTarget={setPathTarget}
               />
             )}
           </div>
@@ -1169,6 +1158,32 @@ export default function App() {
 
         </main>
       </div>
+      {contentFull && (
+        <div className="fullscreen-sop-badge" data-testid="fullscreen-sop">
+          {activeSop ? `${activeSop.name} · v${activeSop.version}` : L("选择 SOP")}
+        </div>
+      )}
+      {contentFull && (
+        <div
+          className={`fullscreen-bar${barDragging ? " dragging" : ""}`}
+          data-testid="fullscreen-bar"
+          style={barPos ? { left: barPos.left, top: barPos.top, right: "auto" } : undefined}
+          onMouseDown={onBarDown}
+        >
+          <span className="fullscreen-grip" title={L("拖动悬浮条")}><GripVertical size={14} /></span>
+          {tab === "board" && (
+            <div className="board-view-switch" role="tablist" aria-label={L("看板视图")}>
+              {BOARD_VIEWS.map((v) => (
+                <button key={v.key} className={boardView === v.key ? "tab on" : "tab"} onClick={() => setBoardView(v.key)}>{L(v.label)}</button>
+              ))}
+            </div>
+          )}
+          {tab === "board" && (
+            <button className={`result-panel-toggle${resultPanelOpen ? " on" : ""}`} onClick={toggleResultPanel}>{L("结果面板")}</button>
+          )}
+          <button className="fullscreen-toggle" onClick={() => setContentFull(false)}>{L("退出全屏")}</button>
+        </div>
+      )}
     </div>
   );
 }

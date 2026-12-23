@@ -1,0 +1,23 @@
+{
+  "id": "builtin",
+  "name": "内置工具（filesystem / shell / browser）",
+  "category": "local",
+  "homepage": "",
+  "trust": "official",
+  "kind": "builtin-bundle",
+  "manifest": {
+    "tools": [
+      { "id": "builtin:fs-read", "title": "内置文件读取（sandbox）" },
+      { "id": "builtin:fs-list", "title": "内置目录列表（sandbox）" },
+      { "id": "builtin:shell-run", "title": "内置只读命令（白名单）" },
+      { "id": "builtin:browser-navigate", "title": "内置浏览器·打开页面" },
+      { "id": "builtin:browser-snapshot", "title": "内置浏览器·页面快照" }
+    ]
+  },
+  "version_pinned": "builtin",
+  "transport": "in-process",
+  "args": [],
+  "credentials": [],
+  "default_grant": "none",
+  "notes": "一键安装 5 个固定内置工具（builtin:*）：filesystem 限 sandbox、shell 只读白名单、browser stdio 隔离。无需凭据、无发现步骤；后端 install_builtin_tools 幂等并直接授 public 面。此备注仅内部存档，不向用户展示。"
+}

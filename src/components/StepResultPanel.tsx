@@ -1,9 +1,16 @@
 import { useState } from "react";
-import type { AcceptanceRow, GateRow, StepRow } from "../lib/ipc";
+import {
+  gateDecide as gateDecideApi,
+  runArbitrate as runArbitrateApi,
+  runControl as runControlApi,
+  runRetry as runRetryApi,
+  type AcceptanceRow, type GateRow, type RunDetail, type StepRow,
+} from "../lib/ipc";
 import { L } from "../lib/i18n";
 
 // 运行时结果面板：默认展示人类可读的「要点」，原始 JSON 折叠预览。
-// 数据来自 runGet 的 StepRow，不在本组件发请求；输出走 React 转义，不注入 HTML。
+// 2026-12-22：人工操作（人工门批准/驳回、仲裁/重试、人工干预）从甘特图主区迁入，
+// 固定在面板顶部常驻；数据来自 runGet 的 RunDetail，不在本组件发请求；输出走 React 转义。
 const PREVIEW_LIMIT = 4000;
 
 function parse(raw: string | null): unknown {
@@ -73,6 +80,13 @@ export default function StepResultPanel({
   onClose,
   acceptance,
   gates,
+  detail,
+  busy,
+  arbNote,
+  onArbNote,
+  onAct,
+  pathTarget,
+  onPathTarget,
 }: {
   step: StepRow | null;
   runId: string;
@@ -81,6 +95,13 @@ export default function StepResultPanel({
   onClose: () => void;
   acceptance: AcceptanceRow[];
   gates: GateRow[];
+  detail: RunDetail | null;
+  busy: string | null;
+  arbNote: string;
+  onArbNote: (v: string) => void;
+  onAct: (label: string, fn: () => Promise<unknown>) => Promise<void>;
+  pathTarget: string;
+  onPathTarget: (v: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [showInput, setShowInput] = useState(false);
@@ -115,6 +136,99 @@ export default function StepResultPanel({
           <button className="srp-close" data-srp-close onClick={onClose} title={L("关闭")}>×</button>
         </div>
       </header>
+
+      {/* 人工操作区：固定在面板顶部，与当前选中的步骤无关 */}
+      {detail && (
+        <div className="srp-actions" data-testid="srp-actions">
+          {(() => {
+            const pending = detail.gates.filter((g) => g.decidedAt === null);
+            if (!pending.length) return null;
+            const reasonZh: Record<string, string> = {
+              anomaly_review: L("异常清单审核"), pause: L("暂停确认"), takeover: L("人工接管确认"),
+              acceptance: L("验收确认"),
+            };
+            return (
+              <div className="stack gantt-action-box gate-top" data-testid="gate-approve-box">
+                <h3>{L("待你处理")} · {pending.length} {L("个人工门")}</h3>
+                <p className="sub-row">{L("危险操作（退款 / 补发 / 补偿）必须在这里由人确认；批准或驳回后，流程才会继续。")}</p>
+                {pending.map((g) => (
+                  <div className="gate-card" key={g.id} data-gate-id={g.id}>
+                    <div className="row">
+                      <strong>{reasonZh[g.reason] ?? g.reason}</strong>
+                      <span className="ver">{L("步骤")} {g.stepId}</span>
+                    </div>
+                    <p className="sub-row">{g.prompt}</p>
+                    <div className="row actions">
+                      <button disabled={!!busy} data-gate-action="approve"
+                        onClick={() => onAct(L("批准"), () => gateDecideApi(g.id, "approve", arbNote || undefined))}>{L("批准通过")}</button>
+                      <button disabled={!!busy} data-gate-action="reject"
+                        onClick={() => onAct(L("驳回"), () => gateDecideApi(g.id, "reject", arbNote || undefined))}>{L("驳回")}</button>
+                    </div>
+                  </div>
+                ))}
+                <label className="stack">{L("批准 / 驳回说明（可选，留痕）")}
+                  <input value={arbNote} onChange={(e) => onArbNote(e.target.value)} placeholder={L("写明理由")} />
+                </label>
+              </div>
+            );
+          })()}
+          {(detail.run.status === "rejected" || detail.run.status === "review") && (
+            <div className="stack gantt-action-box" data-testid="arbitration-box">
+              <label className="stack">{L("仲裁/重试说明（可选，留痕）")}
+                <input value={arbNote} onChange={(e) => onArbNote(e.target.value)} placeholder={L("写明理由")} />
+              </label>
+              <div className="row actions">
+                {detail.run.status === "rejected" && (
+                  <button disabled={!!busy} onClick={() => onAct(L("重试"), () => runRetryApi(detail.run.id))}>
+                    {L("重试（第 2 轮）")}
+                  </button>
+                )}
+                {detail.run.status === "review" && (
+                  <>
+                    <button disabled={!!busy} onClick={() => onAct(L("仲裁放行"), () => runArbitrateApi(detail.run.id, "resume", arbNote || undefined))}>
+                      {L("仲裁放行")}
+                    </button>
+                    <button disabled={!!busy} onClick={() => onAct(L("仲裁失败"), () => runArbitrateApi(detail.run.id, "fail", arbNote || undefined))}>
+                      {L("仲裁失败")}
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+          {!["done", "failed", "cancelled"].includes(detail.run.status) && (
+            <div className="stack gantt-action-box" data-testid="control-box">
+              <h3>{L("人工干预（保留上下文）")}</h3>
+              <p className="sub-row">{L("接管把当前步交给人工；改路径只改本次 run 的剩余节点。暂停 / 恢复只放行「暂停门」，不绕过真实人工门——真实人工门请在上方批准。")}</p>
+              <label className="stack">{L("改路径目标节点 id（当前步骤见上方步骤列表）")}
+                <input value={pathTarget} onChange={(e) => onPathTarget(e.target.value)} placeholder={L("如 n3")} />
+              </label>
+              <div className="row actions">
+                {["running", "pending"].includes(detail.run.status) && (
+                  <button disabled={!!busy} onClick={() => onAct(L("暂停"), () => runControlApi(detail.run.id, "pause"))}>{L("暂停")}</button>
+                )}
+                {detail.run.status === "wait_human" &&
+                  (() => {
+                    const pending = detail.gates.filter((g) => g.decidedAt === null);
+                    const onlyPause = pending.length === 0 || pending.every((g) => g.reason === "pause");
+                    return onlyPause ? (
+                      <button disabled={!!busy} onClick={() => onAct(L("恢复"), () => runControlApi(detail.run.id, "resume", undefined, arbNote || undefined))}>{L("恢复（暂停门）")}</button>
+                    ) : (
+                      <span className="sub-row">{L("有真实人工门待批准，「恢复」不可用——请在上方批准。")}</span>
+                    );
+                  })()}
+                <button disabled={!!busy} onClick={() => onAct(L("接管"), () => runControlApi(detail.run.id, "takeover", undefined, arbNote || undefined))}>{L("接管当前步")}</button>
+                {detail.steps.some((s) => s.nodeType === "acceptance" && s.status !== "done") && (
+                  <button data-testid="skip-acceptance" disabled={!!busy}
+                    onClick={() => onAct(L("跳过验收"), () => runControlApi(detail.run.id, "skip_step", undefined, arbNote || undefined))}>{L("跳过验收")}</button>
+                )}
+                <button disabled={!!busy} onClick={() => onAct(L("改路径"), () => runControlApi(detail.run.id, "change_path", pathTarget, arbNote || undefined))}>{L("改路径")}</button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {!step ? (
         <p className="srp-empty">{L("点击任意步骤查看输出")}</p>
       ) : (

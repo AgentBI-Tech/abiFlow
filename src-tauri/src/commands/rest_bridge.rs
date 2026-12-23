@@ -163,21 +163,29 @@ pub fn m2_import(app: tauri::AppHandle, manifest: Manifest) -> AppResult<Vec<Str
 
 /// Tauri 命令：预设内嵌端点清单 + 用户贴的 key → 拼 manifest → 生成工具。
 /// credentials 里 env 名对应 manifest.auth.cred_ref（大小写不敏感），值写到 keystore。
+/// 空值沿用 keystore / secrets.env 中已存的凭据；既没填也没存过则报错。
 #[tauri::command]
 pub fn m2_import_preset(
     app: tauri::AppHandle,
     manifest: Manifest,
     credentials: Vec<crate::commands::execution::CredentialKV>,
 ) -> AppResult<Vec<String>> {
-    // 校验必填
+    let ks = app.state::<crate::AppKeyStore>();
+    // 校验必填：空值须有已存凭据可沿用
     for c in &credentials {
-        if c.value.trim().is_empty() { return Err(AppError::InvalidInput(format!("凭据 {} 未填", c.name))); }
+        if c.value.trim().is_empty()
+            && ks.0.get(&c.name)?.is_none()
+            && crate::infra::app_config::secret_value(&c.name).is_none()
+        {
+            return Err(AppError::InvalidInput(format!("凭据 {} 未填", c.name)));
+        }
     }
     let conn = db::open(&crate::commands::execution::db_path(&app)?)?;
-    // 把凭据写进 keystore（值不进日志/DB），ref 与 manifest.auth.cred_ref 对齐
-    let ks = app.state::<crate::AppKeyStore>();
+    // 把新填的凭据写进 keystore（值不进日志/DB），ref 与 manifest.auth.cred_ref 对齐
     for c in &credentials {
-        ks.0.set(&c.name, &c.value)?;
+        if !c.value.trim().is_empty() {
+            ks.0.set(&c.name, &c.value)?;
+        }
     }
     m2_import_conn(&conn, &manifest)
 }

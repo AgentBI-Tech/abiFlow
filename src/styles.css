@@ -79,6 +79,9 @@ h3 { @apply font-medium; font-size: 13px; margin: 18px 0 8px; color: var(--text-
 .sub { color: var(--text-dim); margin: 6px 0 18px; font-size: 13px; }
 .sub-row { color: var(--text-dim); font-size: 12px; @apply flex flex-wrap; gap: 12px; margin: 6px 0; }
 .err { color: var(--danger); background: var(--danger-soft); border: 1px solid rgba(248,113,113,.35); padding: 8px 12px; border-radius: 8px; margin: 8px 0; font-size: 13px; }
+/* 连接流程就地成功提示：绿色，与顶部红色错误条区分；带「下一步」跳转按钮。 */
+.notice { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--ok); background: var(--ok-soft); border: 1px solid rgba(5,150,105,.35); padding: 8px 12px; border-radius: 8px; margin: 8px 0; font-size: 13px; }
+.notice button { flex: none; }
 
 /* ---- 按钮 ---- */
 button {
@@ -179,6 +182,47 @@ label { font-size: 12px; color: var(--text-dim); @apply inline-flex flex-col; ga
 .sched-view-switch button:hover { color: var(--brand-deep); }
 .sched-view-switch button.on { background: var(--brand-soft); color: var(--brand); box-shadow: 0 0 0 1px var(--brand) inset; }
 .sched-preset.active { background: var(--brand); color: #fff; border-color: var(--brand); font-weight: 600; }
+/* 连接平台 5 个并列入口：当前入口高亮；发现面板描述单行折叠 */
+/* 连接平台两栏：左入口常驻，右详情独立滚动 */
+.connect-divider { height: 1px; border: 0; margin: 12px 0 16px; background: linear-gradient(to right, transparent, var(--border) 15%, var(--border) 85%, transparent); }
+.connect-section .connect-cols { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 12px; align-items: start; }
+.connect-entries { display: flex; flex-direction: column; gap: 6px; position: sticky; top: 8px; }
+.connect-entries-title { font-size: var(--fs-xs); color: var(--text-dim); padding: 2px 4px; }
+.connect-entry { display: flex; flex-direction: column; align-items: stretch; justify-content: center; gap: 3px; height: 74px; text-align: left; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-2); cursor: pointer; }
+.connect-entry strong, .connect-entry small { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.connect-entry small { color: var(--text-dim); font-size: var(--fs-xs); }
+.entry-status { display: inline-flex; align-items: center; gap: 5px; font-size: var(--fs-xs); color: var(--text-dim); white-space: nowrap; }
+/* 右栏两类内容切换：已连接 / 连接配置 */
+.detail-tabs { display: flex; gap: 6px; }
+.detail-tabs button { padding: 5px 10px; font-size: var(--fs-sm); border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text-dim); }
+.detail-tabs button:hover { background: var(--brand-soft); }
+.detail-tabs button.on { background: var(--brand-soft); border-color: var(--brand); color: var(--brand-deep); font-weight: 600; }
+.entry-status i { width: 7px; height: 7px; border-radius: 50%; background: var(--border); flex: 0 0 auto; }
+.entry-status.on { color: var(--ok); }
+.entry-status.on i { background: var(--ok); }
+.connect-entry.active { background: var(--brand-soft); border-color: var(--brand); }
+.connect-entry.active strong { color: var(--brand-deep); }
+.connect-detail { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.connect-card { border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
+.connect-servers { border-top: 1px solid var(--border); padding-top: 12px; }
+@media (max-width: 900px) {
+  .connect-section .connect-cols { grid-template-columns: 1fr; }
+  .connect-entries { position: static; }
+}
+.tool-desc-clamp { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
+/* 发现工具列表：勾选框别被通用 input 样式弄成圆点；展开用小链接；操作栏吸底 */
+.tool-check { display: flex !important; flex-direction: row !important; flex-wrap: nowrap !important; align-items: center !important; gap: 8px; width: 100%; }
+.tool-check input[type=checkbox] { flex: 0 0 15px; width: 15px; height: 15px; padding: 0; margin: 0; border: 1px solid var(--border); border-radius: 3px; accent-color: var(--brand); }
+.tool-check strong { flex: 1 1 auto; min-width: 0; }
+.tool-check .pill { flex: 0 0 auto; }
+.tool-expand { align-self: flex-start; padding: 0; border: 0; background: transparent; color: var(--brand); font-size: var(--fs-xs); cursor: pointer; text-decoration: underline; }
+.tool-grid-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; list-style: none; margin: 0; padding: 0; }
+.tool-grid-list > li { border: 1px solid var(--border); border-radius: 8px; padding: 8px; margin: 0; }
+.pager { display: flex; align-items: center; justify-content: center; gap: 10px; font-size: var(--fs-xs); color: var(--text-dim); }
+.discover-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 0 0; margin-top: 8px; border-top: 1px solid var(--border); }
+.tool-write-group { margin-top: 4px; }
+.tool-write-group > summary { cursor: pointer; color: var(--text-dim); font-size: var(--fs-xs); padding: 6px 0; }
+.tool-write-group > ul { margin-top: 6px; }
 .sched-hint { display: block; margin-top: 2px; font-size: var(--fs-xs); color: var(--text-dim); }
 .pill { font-size: 11px; padding: 2px 9px; border-radius: 999px; background: var(--panel-2); color: var(--text-dim); border: 1px solid var(--border); font-weight: 500; }
 .pill.on { background: var(--ok-soft); color: var(--ok); border-color: rgba(52,211,153,.3); }
@@ -397,11 +441,26 @@ button.danger:hover:not(:disabled) { background: var(--danger); filter: brightne
 
 /* ---- 顶部导航 bar ---- */
 .app-topbar {
+  position: relative; overflow: hidden;
   display: flex; align-items: center; justify-content: space-between;
   height: 56px; flex: 0 0 56px;
   padding: 0 20px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
+}
+.app-topbar-art {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  color: var(--brand); pointer-events: none; z-index: 0;
+}
+.app-topbar > .app-brand, .app-topbar > .app-topbar-right { position: relative; z-index: 1; }
+/* agentbi 艺术字水印：精确锚定在 agentbi.tech 标签中心，随窗口自适应 */
+.app-topbar-tag-art { position: relative; overflow: visible; }
+.app-topbar-tag-art::before {
+  content: "agentbi";
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  font-family: Georgia, "Times New Roman", serif; font-style: italic; font-weight: 700;
+  font-size: 24px; letter-spacing: 4px; color: var(--brand); opacity: .055;
+  pointer-events: none; white-space: nowrap; z-index: 0;
 }
 .app-brand { display: flex; align-items: center; gap: 10px; }
 .app-brand-mark {
@@ -427,7 +486,7 @@ button.danger:hover:not(:disabled) { background: var(--danger); filter: brightne
   width: 220px; flex: 0 0 220px;
   display: flex; flex-direction: column;
   background: var(--surface);
-  border-right: 1px solid var(--border);
+  border-right: none;
   padding: 14px 10px;
 }
 .app-nav { display: flex; flex-direction: column; gap: 3px; flex: 1 1 auto; }
@@ -466,8 +525,12 @@ button.danger:hover:not(:disabled) { background: var(--danger); filter: brightne
 .app-content {
   flex: 1 1 auto; min-width: 0; min-height: 0;
   overflow-y: auto;
+  margin: 0;
   padding: 26px 30px 40px;
   background: var(--bg);
+  border: none;
+  border-radius: 0;
+  box-shadow: -6px 0 22px rgba(15, 23, 42, 0.05);
   color: var(--text);
 }
 /* 浅色主题下内容区的 token 覆盖（原 dashboard 设计：内容区比外壳更亮一档）。
@@ -782,6 +845,8 @@ button.danger:hover:not(:disabled) { background: var(--danger); filter: brightne
 /* 列表项：更清晰的分隔与悬浮 */
 .list > li { padding: 12px 2px; }
 .list > li:hover { background: var(--panel-2); }
+/* 当前选中的预设对应的 server：高亮，让「上方选预设 / 下方 server」联动可见 */
+.list > li.active { background: var(--brand-soft); border-left: 3px solid var(--brand); padding-left: 9px; border-radius: 4px; }
 
 /* 主标题区（内容区顶部第一行）稍收紧 */
 .app-content > .card:first-of-type { margin-top: 4px; }
@@ -1121,3 +1186,96 @@ button.save-dirty { border-color: var(--warn, #f59e0b); box-shadow: 0 0 0 2px va
 }
 .draft-warnings ul { margin: 6px 0 0; padding-left: 18px; }
 .draft-warnings li { margin: 2px 0; }
+
+/* ---- 看板「时间线」视图：SwiftUI 竖轴 + 分组卡片 ---- */
+.run-timeline { padding: var(--sp-4) var(--sp-5); }
+.run-timeline .ver { font-weight: 400; }
+.tl-list { list-style: none; margin: 14px 0 0; padding: 0; position: relative; }
+.tl-list::before {
+  content: ""; position: absolute; left: 7px; top: 10px; bottom: 10px;
+  width: 2px; background: var(--panel-2);
+}
+.tl-item { position: relative; padding: 0 0 12px 28px; }
+.tl-dot {
+  position: absolute; left: 1px; top: 15px; width: 14px; height: 14px;
+  border-radius: 999px; border: 3px solid var(--panel);
+  box-shadow: 0 0 0 1px var(--border);
+}
+.tl-card {
+  display: flex; flex-direction: column; align-items: stretch; gap: 4px;
+  width: 100%; text-align: left; padding: 11px 14px;
+  background: var(--panel); border: 1px solid var(--border);
+  border-radius: 11px; box-shadow: 0 1px 2px rgba(0,0,0,.04);
+  transition: transform .12s ease, box-shadow .12s ease, border-color .12s ease;
+}
+.tl-card:hover { transform: translateY(-1px); box-shadow: 0 4px 12px rgba(0,0,0,.08); border-color: var(--brand); }
+.tl-card.sel { border-color: var(--brand); box-shadow: 0 0 0 2px var(--brand-soft); }
+.tl-card-top { display: flex; align-items: center; gap: 10px; font-size: var(--fs-xs); }
+.tl-kind { font-weight: 650; }
+.tl-status { color: var(--text-dim); font-weight: 500; }
+.tl-id { margin-left: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-dim); }
+.tl-card-title { font-size: var(--fs-base); font-weight: 600; }
+.tl-card-meta { font-size: var(--fs-xs); color: var(--text-dim); }
+.tl-card-note {
+  font-size: var(--fs-xs); color: var(--text-dim);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  padding-top: 4px; border-top: 1px solid var(--border);
+}
+
+/* ---- 全屏：仅运行内容与结果，左上悬浮 SOP 名称，右上可拖动悬浮条 ---- */
+.app-root.content-full .board-header,
+.app-root.content-full .sop-content { display: none; }
+.app-root.content-full .app-content {
+  margin: 0; border: none; border-radius: 0; box-shadow: none;
+  padding: 60px 24px 28px;
+}
+.app-root.content-full .app-lock { left: 0; right: 0; top: 0; bottom: 0; border-radius: 0; }
+.app-root.content-full .board-body.with-result { height: calc(100vh - 88px); }
+.app-root.content-full .board-body.with-result > .board-body-main { height: 100%; overflow-y: auto; }
+.app-root.content-full .step-result-panel { max-height: calc(100vh - 88px); }
+.fullscreen-sop-badge {
+  position: fixed; top: 12px; left: 16px; z-index: 70;
+  display: inline-flex; align-items: center; gap: 8px;
+  max-width: 46vw; padding: 8px 14px; border-radius: 11px;
+  font-size: 13px; font-weight: 650; color: var(--text);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  background: var(--panel);
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  border: 1px solid var(--border);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.14);
+}
+.fullscreen-sop-badge::before {
+  content: ""; width: 7px; height: 7px; border-radius: 999px;
+  background: var(--brand); flex: 0 0 auto;
+}
+.fullscreen-bar {
+  position: fixed; top: 12px; right: 16px; z-index: 71;
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 8px; border-radius: 12px;
+  background: var(--panel);
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  border: 1px solid var(--border);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.16);
+  cursor: grab; user-select: none;
+}
+.fullscreen-bar.dragging { cursor: grabbing; }
+.fullscreen-grip {
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--text-dim); padding: 0 2px; opacity: .65;
+}
+
+/* ---- 结果面板内人工操作区（inset grouped）---- */
+.srp-actions { padding: 8px; background: var(--panel-2); border-bottom: 1px solid var(--border); }
+.srp-actions:empty { display: none; }
+.srp-actions .gantt-action-box {
+  margin: 0; padding: 10px 12px;
+  border: 1px solid var(--border); border-radius: 10px;
+  background: var(--panel); box-shadow: 0 1px 2px rgba(0,0,0,.04);
+}
+.srp-actions .gantt-action-box + .gantt-action-box { margin-top: 8px; }
+.srp-actions .gantt-action-box.gate-top {
+  background: var(--danger-soft); border-color: rgba(220, 38, 38, 0.25);
+}
+.srp-actions .gate-card { background: var(--panel); border-color: var(--border); border-radius: 8px; }

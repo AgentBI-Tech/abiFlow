@@ -312,6 +312,18 @@ export function sopDelete(id: string): Promise<number> {
 export function builtinToolsInstall(): Promise<string[]> {
   return invoke("builtin_tools_install", {});
 }
+/** 单独安装一个内置工具（幂等）。 */
+export function builtinToolInstall(id: string): Promise<void> {
+  return invoke("builtin_tool_install", { id });
+}
+/** 单独卸载一个内置工具（只允许内置白名单 id）。 */
+export function builtinToolRemove(id: string): Promise<void> {
+  return invoke("builtin_tool_remove", { id });
+}
+/** 卸载全部内置工具，返回实际移除数。 */
+export function builtinToolsUninstallAll(): Promise<number> {
+  return invoke("builtin_tools_uninstall_all", {});
+}
 export function toolList(role: string, mode: string): Promise<ToolRow[]> {
   return invoke("tool_list", { role, mode });
 }
@@ -323,6 +335,15 @@ export function toolGrantSet(toolId: string, mode: string, allowed: boolean, pla
 }
 export function credentialList(): Promise<CredentialRef[]> {
   return invoke("credential_list");
+}
+// 只读取值，供 UI 显示非密钥配置（店铺域名等）；secret 由 UI 固定显示 *******。
+export type CredentialPeek = { refId: string; value: string };
+export function credentialPeek(refIds: string[]): Promise<CredentialPeek[]> {
+  return invoke("credential_peek", { refIds });
+}
+/** 只回已存的 key 名（不回值），供密钥项显示 *******。 */
+export function secretsPresent(keys: string[]): Promise<string[]> {
+  return invoke("secrets_present", { keys });
 }
 export function credentialSet(refId: string, provider: string, label: string | null, value: string): Promise<void> {
   return invoke("credential_set", { payload: { refId, provider, label, value } });

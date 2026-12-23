@@ -298,11 +298,17 @@ pub fn install_shopify_readonly(conn: &rusqlite::Connection) -> AppResult<Vec<St
     Ok(ids)
 }
 
+/// 内置 MCP server 工具 id 白名单（安装 / 单卸 / 全卸共用，避免列表漂移）。
+pub const BUILTIN_TOOL_IDS: [&str; 5] = [
+    "builtin:fs-read", "builtin:fs-list", "builtin:shell-run",
+    "builtin:browser-navigate", "builtin:browser-snapshot",
+];
+
 /// 内置 MCP server 工具组（2026-11-28）：filesystem / shell / browser。
-/// 幂等注册；gateway 授权面 = public，工具标 read_only（browser 交互也不写真店）。
-pub fn install_builtin_tools(conn: &rusqlite::Connection) -> AppResult<Vec<String>> {
+/// gateway 授权面 = public，工具标 read_only（browser 交互也不写真店）。
+fn builtin_tool_defs() -> Vec<ToolDefPayload> {
     use crate::domain::builtin_mcp::{FS_SERVER, SHELL_SERVER};
-    let defs: Vec<ToolDefPayload> = vec![
+    vec![
         ToolDefPayload {
             id: "builtin:fs-read".into(), title: "内置文件读取（sandbox）".into(),
             risk: "low".into(), server: FS_SERVER.into(), command: "mcp".into(),
@@ -338,18 +344,34 @@ pub fn install_builtin_tools(conn: &rusqlite::Connection) -> AppResult<Vec<Strin
             enabled: true,
             description: None,
         },
-    ];
+    ]
+}
+
+fn install_builtin_tool_def(conn: &rusqlite::Connection, t: &ToolDefPayload) -> AppResult<()> {
+    let scope = serde_json::to_string(&t.scope)
+        .map_err(|e| crate::models::AppError::InvalidInput(e.to_string()))?;
+    store::upsert_tool(conn, &t.id, &t.server, &t.command, &t.title, &t.risk, &scope, t.enabled)?;
+    for m in [Mode::Plan, Mode::Build, Mode::Review] {
+        store::upsert_tool_grant(conn, &t.id, m, true, &["public".into()])?;
+    }
+    Ok(())
+}
+
+/// 幂等安装全部内置工具。
+pub fn install_builtin_tools(conn: &rusqlite::Connection) -> AppResult<Vec<String>> {
     let mut ids = Vec::new();
-    for t in defs {
-        let scope = serde_json::to_string(&t.scope)
-            .map_err(|e| crate::models::AppError::InvalidInput(e.to_string()))?;
-        store::upsert_tool(conn, &t.id, &t.server, &t.command, &t.title, &t.risk, &scope, t.enabled)?;
-        for m in [Mode::Plan, Mode::Build, Mode::Review] {
-            store::upsert_tool_grant(conn, &t.id, m, true, &["public".into()])?;
-        }
+    for t in builtin_tool_defs() {
+        install_builtin_tool_def(conn, &t)?;
         ids.push(t.id);
     }
     Ok(ids)
+}
+
+/// 幂等安装单个内置工具（供面板逐项安装）。
+pub fn install_builtin_tool(conn: &rusqlite::Connection, id: &str) -> AppResult<()> {
+    let def = builtin_tool_defs().into_iter().find(|t| t.id == id)
+        .ok_or_else(|| crate::models::AppError::InvalidInput(format!("无此内置工具：{}", id)))?;
+    install_builtin_tool_def(conn, &def)
 }
 
 #[cfg(test)]

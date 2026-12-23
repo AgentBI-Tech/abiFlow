@@ -296,6 +296,19 @@ pub fn mcp_remove(id: &str) -> AppResult<Vec<McpServer>> {
     Ok(doc.servers)
 }
 
+/// 同 id 存在则整体替换、不存在则新增。供预设连接用：重新连接时覆盖旧配置
+/// （如旧的空 args / 已失效的包装器路径），而不是报 id 重复。mcp_add 仍保持严格新增。
+pub fn mcp_upsert(server: McpServer) -> AppResult<Vec<McpServer>> {
+    let mut doc = read_json::<McpServers>(&mcp_path()?)?;
+    if let Some(existing) = doc.servers.iter_mut().find(|s| s.id == server.id) {
+        *existing = server;
+    } else {
+        doc.servers.push(server);
+    }
+    write_json(&mcp_path()?, &doc)?;
+    Ok(doc.servers)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

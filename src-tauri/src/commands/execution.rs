@@ -260,18 +260,26 @@ pub fn preset_list() -> Vec<crate::infra::presets::Preset> {
 
 /// 预设连接：写 secrets.env + 保存 MCP server 配置。
 /// 凭据按名从文件读，写入后即刻生效，不注入进程环境。
-/// 只返回 server id（不含任何值）。必填凭据为空则报错，不落盘。
+/// 只返回 server id（不含任何值）。空值沿用 secrets.env 中已存的凭据（不覆盖）；
+/// 既没填新值也没有已存值则报错，不落盘。
 #[tauri::command]
 pub fn preset_connect(server: McpServerPayload, credentials: Vec<CredentialKV>) -> AppResult<String> {
-    for c in &credentials {
+    let mut entries = Vec::new();
+    for c in credentials {
         if c.value.trim().is_empty() {
-            return Err(AppError::InvalidInput(format!("凭据 {} 未填", c.name)));
+            if app_config::secret_value(&c.name).is_none() {
+                return Err(AppError::InvalidInput(format!("凭据 {} 未填", c.name)));
+            }
+            continue; // 留空沿用已存值，不覆盖
         }
+        entries.push((c.name, c.value));
     }
-    let entries: Vec<(String, String)> = credentials.into_iter().map(|c| (c.name, c.value)).collect();
-    app_config::upsert_secrets_env(&entries)?;
+    if !entries.is_empty() {
+        app_config::upsert_secrets_env(&entries)?;
+    }
     // 热生效：stdio 子进程在 mcp_discover 现建 transport 时按名读 secrets.env，无需 set_var。
-    app_config::mcp_add(app_config::McpServer {
+    // upsert 而非 add：重新连接同 id 预设时覆盖旧配置，不报 id 重复。
+    app_config::mcp_upsert(app_config::McpServer {
         id: server.id.clone(), command: server.command, args: server.args, note: server.note,
         transport: server.transport, url: server.url, env: server.env,
     })?;
@@ -605,6 +613,36 @@ pub fn credential_list(
     store::list_credentials(&conn, &loaded)
 }
 
+/// 供 UI 显示「已存配置」的只读取值：只回调用方明确要求的 ref（非密钥项，如店铺域名）。
+/// 值不写盘、不进日志；调用方不得用它回显 secret，secret 一律由前端显示 *******。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CredentialPeekRow {
+    pub ref_id: String,
+    pub value: String,
+}
+
+#[tauri::command]
+pub fn credential_peek(
+    ks: tauri::State<'_, AppKeyStore>,
+    ref_ids: Vec<String>,
+) -> AppResult<Vec<CredentialPeekRow>> {
+    let mut out = Vec::new();
+    for id in ref_ids {
+        // 预设连接把凭据写进 secrets.env（不走 keystore），两处都查；不打印值。
+        if let Some(value) = ks.0.get(&id)?.or_else(|| app_config::secret_value(&id)) {
+            out.push(CredentialPeekRow { ref_id: id, value });
+        }
+    }
+    Ok(out)
+}
+
+/// 只回哪些 key 已存（secrets.env），不回值。供 UI 给密钥项显示 *******。
+#[tauri::command]
+pub fn secrets_present(keys: Vec<String>) -> Vec<String> {
+    keys.into_iter().filter(|k| app_config::secret_value(k).is_some()).collect()
+}
+
 /// 写值走 keystore（内存传值），DB 只存引用元数据；value 不进库、不进日志、不回显。
 #[tauri::command]
 pub fn credential_set(
@@ -910,6 +948,39 @@ pub fn builtin_tools_install(app: tauri::AppHandle) -> AppResult<Vec<String>> {
     examples::install_builtin_tools(&conn)
 }
 
+/// 幂等安装单个内置工具（供面板逐项安装）。
+#[tauri::command]
+pub fn builtin_tool_install(app: tauri::AppHandle, id: String) -> AppResult<()> {
+    let conn = open_db(&app)?;
+    examples::install_builtin_tool(&conn, &id)
+}
+
+/// 卸载单个内置工具（幂等）；只允许白名单 id，同时清授权避免孤儿行。
+#[tauri::command]
+pub fn builtin_tool_remove(app: tauri::AppHandle, id: String) -> AppResult<()> {
+    if !examples::BUILTIN_TOOL_IDS.contains(&id.as_str()) {
+        return Err(AppError::InvalidInput("只允许卸载内置工具".into()));
+    }
+    let conn = open_db(&app)?;
+    conn.execute("DELETE FROM tool_grants WHERE tool_id=?1", [&id])
+        .map_err(|e| AppError::Db(e.to_string()))?;
+    store::remove_tool(&conn, &id)
+}
+
+/// 卸载全部内置工具，返回实际移除的工具数。
+#[tauri::command]
+pub fn builtin_tools_uninstall_all(app: tauri::AppHandle) -> AppResult<usize> {
+    let conn = open_db(&app)?;
+    let mut n = 0usize;
+    for id in examples::BUILTIN_TOOL_IDS {
+        conn.execute("DELETE FROM tool_grants WHERE tool_id=?1", [id])
+            .map_err(|e| AppError::Db(e.to_string()))?;
+        n += conn.execute("DELETE FROM tools WHERE id=?1", [id])
+            .map_err(|e| AppError::Db(e.to_string()))?;
+    }
+    Ok(n)
+}
+
 /// 安装放权演示 SOP（human-owned agent_step，本地 Mock，无外部依赖）。
 #[tauri::command]
 pub fn delegation_demo_install(app: tauri::AppHandle) -> AppResult<String> {
@@ -1198,6 +1269,18 @@ mod mcp_discovery_tests {
         // 热生效：按名从 secrets.env 读，不进进程环境
         assert_eq!(crate::infra::app_config::secret_value(&env_name).as_deref(), Some("TEST_FAKE_VALUE_123"), "凭据未热生效");
         assert!(std::env::var(&env_name).is_err(), "凭据不应进进程环境");
+        // 留空沿用：重新连接时空值不覆盖已存凭据，也不报错
+        let payload2 = McpServerPayload {
+            id: sid.clone(),
+            command: "/usr/bin/python3".into(),
+            args: vec![fake_script.into()],
+            note: "fake preset for integration test".into(),
+            transport: "stdio".into(),
+            url: String::new(),
+            env: vec![env_name.clone()],
+        };
+        assert_eq!(preset_connect(payload2, vec![CredentialKV { name: env_name.clone(), value: String::new() }]).unwrap(), sid);
+        assert_eq!(crate::infra::app_config::secret_value(&env_name).as_deref(), Some("TEST_FAKE_VALUE_123"), "留空沿用不应覆盖已存凭据");
         // server 已保存
         assert!(crate::infra::app_config::mcp_list().unwrap().iter().any(|s| s.id == sid), "server 未保存");
 

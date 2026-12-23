@@ -1,9 +1,13 @@
 import { L } from "../lib/i18n";
 import { useEffect, useState } from "react";
-import { Braces, Store, Server, ListChecks, KeyRound, type LucideIcon } from "lucide-react";
+import { Braces, Store, ListChecks, KeyRound, type LucideIcon } from "lucide-react";
 import {
+  builtinToolInstall,
+  builtinToolRemove,
   builtinToolsInstall,
+  builtinToolsUninstallAll,
   credentialList,
+  credentialPeek,
   credentialRemove,
   credentialSet,
   errMessage,
@@ -17,6 +21,7 @@ import {
   presetConnect,
   presetList,
   secretsEnvPath,
+  secretsPresent,
   toolGet,
   toolGrantSet,
   toolList,
@@ -73,10 +78,12 @@ const TRANSPORT_OPTIONS: ComboOption[] = [
 ];
 
 // 顶部工具箱：五种定义工具的方式，点击切换只显示当前一页。
+// 功能开关：自定义平台（粘贴 manifest 批量生成工具）暂不开放，等有真实需求时改成 true 即可恢复，无需改其它代码。
+const CUSTOM_PLATFORM_ENABLED = false;
+
 const TOOLBOX: { key: string; label: string; desc: string; icon: LucideIcon }[] = [
   { key: "http", label: "HTTP 工具", desc: "手填 scope JSON", icon: Braces },
-  { key: "preset", label: "平台预设", desc: "选平台一键连接", icon: Store },
-  { key: "mcp", label: "MCP 服务", desc: "server 发现与导入", icon: Server },
+  { key: "connect", label: "连接平台", desc: "预设 / MCP / 自动导入授权", icon: Store },
   { key: "registered", label: "已注册工具", desc: "查看与删除", icon: ListChecks },
   { key: "secret", label: "密钥引用", desc: "keystore 凭据", icon: KeyRound },
 ];
@@ -84,6 +91,8 @@ const TOOLBOX: { key: string; label: string; desc: string; icon: LucideIcon }[] 
 export default function CustomToolsPanel({ onError }: { onError: (s: string) => void }) {
   const [activeTab, setActiveTab] = useState("http");
   const [busy, setBusy] = useState("");
+  // 连接流程的就地成功提示（错误仍走顶部 onError 红条）：带明确下一步与跳转按钮。
+  const [notice, setNotice] = useState("");
   // 手填 HTTP 工具
   const [tools, setTools] = useState<ToolRow[]>([]);
   const [id, setId] = useState("my:tool");
@@ -112,7 +121,16 @@ export default function CustomToolsPanel({ onError }: { onError: (s: string) => 
   const [selectedTools, setSelectedTools] = useState<string[]>([]);
   // 平台预设 + REST 桥
   const [presets, setPresets] = useState<PlatformPreset[]>([]);
-  const [activePreset, setActivePreset] = useState("");
+  // 连接平台：6 个并列入口共用一个当前态（preset id / "builtin" / "custom" / "manual"）
+  const [activeEntry, setActiveEntry] = useState("manual");
+  // 发现面板：描述折叠、非密钥配置回显
+  const [expandedTool, setExpandedTool] = useState("");
+  const [peeked, setPeeked] = useState<Record<string, string>>({});
+  const [secretPresent, setSecretPresent] = useState<string[]>([]);
+  // 右栏两类内容切换：已连接的 server / 重新连接的配置；默认看已连接
+  const [detailTab, setDetailTab] = useState<"connected" | "config">("config");
+  const [justImported, setJustImported] = useState<string[]>([]);
+  const [toolPage, setToolPage] = useState(1);
   const [presetCreds, setPresetCreds] = useState<Record<string, string>>({});
   const [customManifest, setCustomManifest] = useState("");
   // 密钥引用（值只进 keystore，不落库）
@@ -127,6 +145,13 @@ export default function CustomToolsPanel({ onError }: { onError: (s: string) => 
         toolList("agent", "build"), mcpServerList(), secretsEnvPath(), presetList(), credentialList(),
       ]);
       setTools(t); setServers(s); setSecretsPath(sp); setPresets(ps); setCreds(c);
+      // 只回显非密钥配置（店铺域名/URL），secret 永不读取到前端
+      const nonSecret = ps.flatMap((p) => p.credentials.filter((c) => c.type !== "secret").map((c) => c.name));
+      const pv = nonSecret.length ? await credentialPeek(nonSecret) : [];
+      setPeeked(Object.fromEntries(pv.map((x) => [x.refId, x.value])));
+      // 密钥只查「是否已存」，不取值；预设凭据写进 secrets.env，不在 keystore
+      const envNames = [...new Set(s.flatMap((srv) => srv.env ?? []))];
+      setSecretPresent(envNames.length ? await secretsPresent(envNames) : []);
       onError("");
     } catch (e) { onError(errMessage(e)); }
   };
@@ -193,25 +218,70 @@ export default function CustomToolsPanel({ onError }: { onError: (s: string) => 
     return hitQ && hitPlane && hitRisk;
   });
 
-  // 平台预设：MCP 预设写凭据并热生效；rest-bridge 预设生成 kind:http 工具（值进 keystore）。
+  // 导入即三阶段全授权（public 面，与手工 HTTP 工具一致）；用户可在授权页自行收紧。
+  const grantAll = async (ids: string[]) => {
+    for (const tid of ids) {
+      for (const m of ["plan", "build", "review"]) {
+        await toolGrantSet(tid, m, true, ["public"]);
+      }
+    }
+  };
+
+  // 手动连接入口的 server 列表 = 非预设 server；与当前选中入口无关，
+  // 保证入口状态点与「已连接」tab 内容始终一致（切换入口不会跳动）。
+  const visibleServers = servers.filter((s) => !presets.some((p) => p.id === s.id));
+
+  // 凭据展示：非密钥项回显真值，密钥项只显示 *******（值不读进前端）
+  const secretRefs = new Set(presets.flatMap((p) => p.credentials.filter((c) => c.type === "secret").map((c) => c.name)));
+  const credLabel = (name: string) =>
+    presets.flatMap((p) => p.credentials).find((c) => c.name === name)?.label || name;
+
+  // 左栏入口的一句话说明（静态键，便于 i18n 检查）
+  const entryNote = (p: PlatformPreset) => {
+    switch (p.category) {
+      case "ecommerce": return L("电商独立站");
+      case "analytics": return L("数据分析");
+      case "local": return L("本地工具");
+      default: return L("其他");
+    }
+  };
+  // 入口第三行：彩色圆点 + 状态文字（on 为绿色）
+  const statusLine = (on: boolean, onText: string, offText: string) => (
+    <span className={"entry-status" + (on ? " on" : "")}><i />{on ? onText : offText}</span>
+  );
+
+  // 入口是否已配置：内置工具看是否已装 builtin:*；MCP 类看 server 配置；REST 桥看是否已生成工具。
+  const presetConnected = (p: PlatformPreset) => {
+    if (p.kind === "builtin-bundle") return tools.some((t) => t.id.startsWith("builtin:"));
+    return servers.some((s) => s.id === p.id) ||
+      (p.kind === "rest-bridge" && tools.some((t) => t.id.startsWith(p.id + "::")));
+  };
+
+  // 平台预设：连接 → 自动发现/生成 → 导入即用。成功消息走面板内 notice，错误仍走顶部红条。
   const connectPreset = async (p: PlatformPreset) => {
+    // 空值交给后端沿用已存凭据（并校验是否真的存过），前端只传用户输入
     const creds = p.credentials.map((c) => ({ name: c.name, value: (presetCreds[c.name] ?? "").trim() }));
-    const missing = creds.filter((c) => !c.value);
-    if (missing.length) { onError(L("请填写：") + missing.map((c) => c.name).join(", ")); return; }
-    setBusy(`preset:${p.id}`);
+    setBusy(`preset:${p.id}`); setNotice(""); onError("");
     try {
       if (p.kind === "rest-bridge" && p.manifest) {
         const ids = await m2ImportPreset(p.manifest as Record<string, unknown>, creds);
-        onError(L("已为") + " " + p.name + " " + L("生成") + " " + ids.length + " " + L("个工具（默认不授权，请到工具面板逐条授权；凭据已即时生效）"));
+        await grantAll(ids);
+        setNotice(L("已连接") + " " + p.name + L("，生成 ") + ids.length + L(" 个工具并默认授权。下一步：在 SOP 里调用，或到授权页调整权限。"));
       } else {
         const sid = await presetConnect({
           id: p.id, command: p.command ?? "", args: p.args ?? [], note: p.notes,
           transport: p.transport ?? "stdio", url: "", env: p.credentials.map((c) => c.name),
         }, creds);
         setServers(await mcpServerList());
-        onError(L("已连接") + " " + p.name + "（server " + sid + "，" + L("凭据已即时生效、无需重启") + "）");
+        // 连接后自动发现，省掉用户手动点「发现/刷新工具」这一步
+        const ts = await mcpDiscover(sid);
+        setDiscovered(ts);
+        setSelectedTools([]);
+        setToolPage(1);
+        setNotice(p.name + L("：凭据已生效。发现 ") + ts.length + L(" 个工具，可在「已连接」点「工具列表」查看并勾选导入。"));
       }
-      setActivePreset(""); setPresetCreds({});
+      // 连好后回到该入口的「已连接」视图（工具列表默认收起，用户点「工具列表」再看）
+      setActiveEntry(p.id); setDetailTab("connected"); setPresetCreds({});
     } catch (e) { onError(errMessage(e)); }
     finally { setBusy(""); }
   };
@@ -235,9 +305,225 @@ export default function CustomToolsPanel({ onError }: { onError: (s: string) => 
     setBusy("install-builtin");
     try {
       const ids = await builtinToolsInstall();
-      onError(L("已安装") + " " + ids.length + " " + L("个内置工具：") + ids.join("、"));
+      await load(); // 刷新工具列表，让磁贴标记与单项状态立即生效
+      setNotice(L("已安装") + " " + ids.length + " " + L("个内置工具：") + ids.join("、"));
+      onError("");
     } catch (e) { onError(errMessage(e)); }
     finally { setBusy(""); }
+  };
+
+  // 内置工具：单项安装/卸载、全部卸载
+  const toggleBuiltin = async (id: string, on: boolean) => {
+    setBusy(`builtin:${id}`);
+    try {
+      if (on) await builtinToolRemove(id); else await builtinToolInstall(id);
+      await load();
+      setNotice((on ? L("已卸载") : L("已安装")) + " " + id);
+      onError("");
+    } catch (e) { onError(errMessage(e)); }
+    finally { setBusy(""); }
+  };
+
+  const uninstallAllBuiltin = async () => {
+    setBusy("builtin-uninstall-all");
+    try {
+      const n = await builtinToolsUninstallAll();
+      await load();
+      setNotice(L("已卸载") + " " + n + " " + L("个内置工具"));
+      onError("");
+    } catch (e) { onError(errMessage(e)); }
+    finally { setBusy(""); }
+  };
+
+  // 发现工具：单条渲染（只读/写入分组共用）
+  const renderDiscoveredTool = (t: DiscoveredTool, s: McpServerInfo) => {
+    const key = s.id + "::" + t.name;
+    const open = expandedTool === key;
+    const imported = tools.some((x) => x.id === key);
+    return (
+      <li key={t.name} data-testid="mcp-discovered-tool" className="stack">
+        <label className="row tool-check" style={{ cursor: "pointer" }}>
+          <input type="checkbox" checked={selectedTools.includes(t.name)}
+            onChange={(e) => setSelectedTools(e.target.checked
+              ? [...selectedTools, t.name]
+              : selectedTools.filter((n) => n !== t.name))} />
+          <strong>{t.name}</strong>
+          {t.readOnly && <span className="pill">{L("只读")}</span>}
+          {imported && <span className="pill on">{L("已导入")}</span>}
+        </label>
+        {t.description && (
+          <>
+            <p className={"sub-row" + (open ? "" : " tool-desc-clamp")}>{t.description}</p>
+            {(t.description.length > 60 || t.schemaHint) && (
+              <button type="button" className="tool-expand" disabled={!!busy}
+                onClick={() => setExpandedTool(open ? "" : key)}>{open ? L("收起") : L("展开")}</button>
+            )}
+          </>
+        )}
+        {open && t.schemaHint && <p className="sub-row"><code>{t.schemaHint}</code></p>}
+      </li>
+    );
+  };
+
+  // 重新连接的凭据表单（右栏「连接配置」tab / 未连接预设直接用）
+  const renderPresetForm = (p: PlatformPreset) => (
+    <div className="stack connect-card" data-testid="preset-form">
+      {p.trust === "community" && <p className="sub-row" style={{ color: "#b8860b" }}>{L("社区模板未做代码审计，请自行确认来源后再连接。")}</p>}
+      {p.command && <p className="sub-row">{L("启动命令：")}<code>npx -y {p.args.filter((a) => a !== "-y").join(" ")}</code></p>}
+      {p.credentials.map((c) => {
+        const saved = !!creds.find((x) => x.refId === c.name)?.loaded || secretPresent.includes(c.name) || !!peeked[c.name];
+        return (
+          <label key={c.name} className="stack">
+            {c.label}
+            <input data-testid="preset-cred" type={c.type === "secret" ? "password" : "text"}
+              value={presetCreds[c.name] ?? ""}
+              placeholder={saved ? L("已保存，留空沿用") : L("请填写")}
+              onChange={(e) => setPresetCreds({ ...presetCreds, [c.name]: e.target.value })} />
+            <small>{c.help}{saved && " · " + L("已保存，留空沿用")}</small>
+          </label>
+        );
+      })}
+      <div className="row actions">
+        <button data-testid="preset-connect" disabled={!!busy} onClick={() => void connectPreset(p)}>
+          {busy === `preset:${p.id}` ? L("连接中…") : L("连接并导入工具")}
+        </button>
+        <button onClick={() => { setActiveEntry("manual"); setPresetCreds({}); }}>{L("取消")}</button>
+      </div>
+    </div>
+  );
+
+  // 已连接的 server 卡（右栏「已连接」tab / 手动入口底部列表共用）
+  const renderServerCard = (s: McpServerInfo) => {
+    const readTools = discovered.filter((t) => t.readOnly);
+    const writeTools = discovered.filter((t) => !t.readOnly);
+    const PAGE_SIZE = 8;
+    const pages = Math.max(1, Math.ceil(readTools.length / PAGE_SIZE));
+    const page = Math.min(toolPage, pages);
+    const pageTools = readTools.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+    return (
+      <li key={s.id} data-testid="mcp-server-item" className={activeEntry === s.id ? "active" : ""}>
+        <div className="row"><strong>{s.id}</strong><span className="ver">{s.transport === "http" ? s.url : `${s.command} ${s.args.join(" ")}`}</span><span className="pill">{s.transport ?? "stdio"}</span></div>
+        {(s.env ?? []).length > 0 && (
+          <div className="stack" style={{ gap: 3 }}>
+            <p className="sub-row">{L("已存配置：")}</p>
+            {s.env.map((name) => {
+              const saved = !!creds.find((c) => c.refId === name)?.loaded || secretPresent.includes(name);
+              const shown = secretRefs.has(name)
+                ? (saved ? "*******" : L("未配置"))
+                : (peeked[name] ?? (saved ? "*******" : L("未配置")));
+              const display = name.includes("CLIENT_ID") && shown.length > 12 ? shown.slice(0, 8) + "…" : shown;
+              return <p className="sub-row" key={name}>{credLabel(name)}: <code title={shown}>{display}</code></p>;
+            })}
+          </div>
+        )}
+        <div className="row actions">
+          <button data-testid="mcp-discover" disabled={!!busy}
+            onClick={() => {
+              if (discoverFor === s.id) { setDiscoverFor(""); setDiscovered([]); setSelectedTools([]); setJustImported([]); setToolPage(1); }
+              else { setToolPage(1); void discover(s.id); }
+            }}>
+            {busy === `discover:${s.id}` ? L("发现中…") : discoverFor === s.id ? L("收起工具列表") : L("工具列表")}
+          </button>
+          <button disabled={!!busy} onClick={() => void removeSrv(s.id)}>{L("删除")}</button>
+        </div>
+        {discoverFor === s.id && (
+          <div className="stack" data-testid="mcp-discover-panel">
+            {justImported.length > 0 && (
+              <p className="sub-row" style={{ color: "var(--ok)" }}>{L("本次已导入")} {justImported.length} {L("个工具，列表中已标注「已导入」。")}</p>
+            )}
+            {discovered.length === 0 ? <p className="empty">{L("该 server 未声明任何工具。")}</p> : (
+              <>
+                <ul className="tool-grid-list">
+                  {pageTools.map((t) => renderDiscoveredTool(t, s))}
+                </ul>
+                {pages > 1 && (
+                  <div className="pager">
+                    <button disabled={page <= 1} onClick={() => setToolPage(page - 1)}>{L("上一页")}</button>
+                    <span>{page} / {pages}</span>
+                    <button disabled={page >= pages} onClick={() => setToolPage(page + 1)}>{L("下一页")}</button>
+                  </div>
+                )}
+                {writeTools.length > 0 && (
+                  <details className="tool-write-group">
+                    <summary>{L("写入工具")}（{writeTools.length}）· {L("需谨慎勾选")}</summary>
+                    <ul className="tool-grid-list">
+                      {writeTools.map((t) => renderDiscoveredTool(t, s))}
+                    </ul>
+                  </details>
+                )}
+              </>
+            )}
+            <div className="discover-actions">
+              <button disabled={!!busy} onClick={() => setSelectedTools(discovered.filter((t) => t.readOnly).map((t) => t.name))}>{L("全选只读")}</button>
+              <button disabled={!!busy} onClick={() => setSelectedTools([])}>{L("全不选")}</button>
+              <button data-testid="mcp-import" disabled={!!busy} onClick={() => void importSelected(s.id)}>
+                {busy === `import:${s.id}` ? L("导入中…") : L("导入选中") + `（${selectedTools.length}）`}
+              </button>
+              <button disabled={!!busy} onClick={() => { setDiscoverFor(""); setDiscovered([]); setSelectedTools([]); setJustImported([]); setToolPage(1); }}>{L("取消")}</button>
+            </div>
+          </div>
+        )}
+      </li>
+    );
+  };
+
+  // 内置工具的安装/卸载面板（右栏「安装配置」tab）
+  const renderBuiltinForm = (p: PlatformPreset) => (
+    <div className="stack connect-card" data-testid="builtin-panel">
+      <p className="sub-row">{L("用法：在 SOP 的「工具调用」节点选 builtin:* 工具，参数 JSON 填对应入参；filesystem 限 sandbox 目录，shell 走只读白名单。")}</p>
+      <ul className="list">
+        {(Array.isArray(p.manifest?.tools) ? p.manifest.tools : [] as { id: string; title: string }[]).map((t: { id: string; title: string }) => {
+          const on = tools.some((x) => x.id === t.id);
+          return (
+            <li key={t.id}>
+              <div className="row">
+                <strong>{t.title}</strong> <code>{t.id}</code>
+                <span className="pill">{on ? L("已安装") : L("未安装")}</span>
+                <button disabled={!!busy} onClick={() => void toggleBuiltin(t.id, on)}>{on ? L("卸载") : L("安装")}</button>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      <div className="row actions">
+        <button data-testid="builtin-install" disabled={!!busy} onClick={() => void installBuiltin()}>
+          {busy === "install-builtin" ? L("安装中…") : L("安装全部")}
+        </button>
+        <button data-testid="builtin-uninstall-all" disabled={!!busy} onClick={() => void uninstallAllBuiltin()}>{L("卸载全部")}</button>
+      </div>
+    </div>
+  );
+
+  // 右栏「已连接/已安装」tab：有 server 显示 server 卡，否则列已生成/已安装的工具
+  const renderConnectedView = (p: PlatformPreset) => {
+    const srv = servers.find((s) => s.id === p.id);
+    if (srv) return <ul className="list">{renderServerCard(srv)}</ul>;
+    if (p.kind === "builtin-bundle") {
+      const installed = (p.manifest?.tools as { id: string; title: string }[] | undefined)?.filter((t) => tools.some((x) => x.id === t.id)) ?? [];
+      if (!installed.length) return <p className="empty">{L("尚未安装内置工具。")}</p>;
+      return (
+        <ul className="list">
+          {installed.map((t) => (
+            <li key={t.id}>
+              <div className="row"><strong>{t.title}</strong><code>{t.id}</code>
+                <button disabled={!!busy} onClick={() => void toggleBuiltin(t.id, true)}>{L("卸载")}</button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      );
+    }
+    const own = tools.filter((t) => t.id.startsWith(p.id + "::"));
+    if (!own.length) return <p className="empty">{L("暂无已导入的工具。")}</p>;
+    return (
+      <ul className="list">
+        {own.map((t) => (
+          <li key={t.id}>
+            <div className="row"><strong>{t.title || t.id}</strong><code>{t.id}</code><span className="pill on">{L("已导入")}</span></div>
+          </li>
+        ))}
+      </ul>
+    );
   };
 
   const discover = async (serverId: string) => {
@@ -245,7 +531,7 @@ export default function CustomToolsPanel({ onError }: { onError: (s: string) => 
     try {
       const ts = await mcpDiscover(serverId);
       setDiscovered(ts);
-      setSelectedTools(ts.map((t) => t.name)); // 默认全选，用户可取消
+      setSelectedTools([]); // 默认全不选，提供「全选只读」快捷按钮（安全优先）
       setDiscoverFor(serverId);
       onError("");
     } catch (e) { onError(errMessage(e)); }
@@ -257,8 +543,16 @@ export default function CustomToolsPanel({ onError }: { onError: (s: string) => 
     setBusy(`import:${serverId}`);
     try {
       const ids = await mcpImportTools(serverId, picked);
-      setDiscoverFor(""); setDiscovered([]); setSelectedTools([]);
-      onError(L("已导入") + " " + ids.length + " " + L("个工具（默认不授权，请到工具面板逐条授权）"));
+      // 流程内导入即三阶段全授权（public 面，与手工 HTTP 工具一致）；用户可在授权页自行收紧。
+      for (const tid of ids) {
+        for (const m of ["plan", "build", "review"]) {
+          await toolGrantSet(tid, m, true, ["public"]);
+        }
+      }
+      await load(); // 刷新工具列表，让「已导入」标记立即生效
+      setSelectedTools([]);
+      setJustImported(ids); // 面板不关，列表上直接标出「已导入」
+      setNotice(L("已导入") + " " + ids.length + " " + L("个工具，已默认授权（公开面）。要收紧或关闭，请到授权页调整；现在就能在 SOP 里用。"));
     } catch (e) { onError(errMessage(e)); }
     finally { setBusy(""); }
   };
@@ -270,6 +564,7 @@ export default function CustomToolsPanel({ onError }: { onError: (s: string) => 
     try {
       setServers(await mcpServerAdd({ ...newSrv, args: newSrv.args.filter(Boolean), env: (newSrv.env ?? []).filter(Boolean) }));
       setNewSrv({ id: "", command: "", args: [], note: "", transport: "stdio", url: "", env: [] });
+      setNotice(L("已添加 server。下一步：在上方列表点「发现/刷新工具」导入工具。"));
       onError("");
     } catch (e) { onError(errMessage(e)); }
     finally { setBusy(""); }
@@ -283,16 +578,15 @@ export default function CustomToolsPanel({ onError }: { onError: (s: string) => 
 
   return (
     <div className="stack" data-testid="custom-tools-panel">
-      <nav className="toolbox" data-testid="toolbox" aria-label={L("工具箱")}>
+      <nav className="toolbox sop-toolbox" data-testid="toolbox" aria-label={L("工具箱")}>
         {TOOLBOX.map((t) => {
           const Icon = t.icon;
           const on = activeTab === t.key;
           return (
             <button key={t.key} data-testid={`toolbox-${t.key}`} data-active={on}
-              aria-pressed={on} onClick={() => setActiveTab(t.key)}>
+              aria-pressed={on} onClick={() => setActiveTab(t.key)} title={L(t.desc)}>
               <span className="tb-icon"><Icon size={20} strokeWidth={2} /></span>
               <span className="tb-label">{L(t.label)}</span>
-              <span className="tb-desc">{L(t.desc)}</span>
             </button>
           );
         })}
@@ -343,138 +637,120 @@ export default function CustomToolsPanel({ onError }: { onError: (s: string) => 
       </section>
       )}
 
-      {activeTab === "preset" && (
-      <section className="card" data-testid="platform-presets">
-        <h2>{L("平台预设")} <span className="count">{presets.length}</span></h2>
+      {activeTab === "connect" && (
+      <section className="card connect-section" data-testid="platform-presets">
+        <h2>{L("连接平台")} <span className="count">{presets.length + 1 + (CUSTOM_PLATFORM_ENABLED ? 1 : 0)}</span></h2>
         <p className="sub-row">
-          {L("选平台 → 填凭据 → 连接。凭据写入 secrets.env 并")}<strong>{L("即时生效（无需重启）")}</strong>{L("；导入工具默认不授权，请到工具面板逐条开。")}
+          {L("选一个入口添加工具：MCP 类会连接 → 发现 → 勾选导入，内置/桥接类直接生成工具（默认公开面）。要调整权限请到授权页。")}
         </p>
-        <div className="row" style={{ flexWrap: "wrap", gap: 8 }}>
-          {presets.map((p) => (
-            <button key={p.id} data-testid="preset-tile" disabled={!!busy}
-              onClick={() => { setActivePreset(p.id); setPresetCreds({}); onError(""); }}>
-              {p.name} <small>[{p.trust === "official" ? L("官方") : p.trust === "community" ? L("社区·未审计") : L("自建")}]</small>
+        <hr className="connect-divider" />
+        {notice && <div className="notice" data-testid="connect-notice">{notice}<button onClick={() => setActiveTab("registered")}>{L("去已注册工具")}</button></div>}
+        <div className="connect-cols">
+          <aside className="connect-entries">
+            <div className="connect-entries-title">{L("入口")}</div>
+            <button data-testid="manual-mcp-tile" className={"connect-entry" + (activeEntry === "manual" ? " active" : "")} disabled={!!busy}
+              onClick={() => { setActiveEntry("manual"); setDetailTab("config"); setDiscoverFor(""); setDiscovered([]); setSelectedTools([]); setJustImported([]); setNotice(""); onError(""); }}>
+                <strong title={L("手动连接 MCP server")}>{L("手动连接 MCP server")}</strong>
+                <small title={L("自定义 stdio / HTTP server")}>{L("自定义 stdio / HTTP server")}</small>
+              {statusLine(visibleServers.length > 0, L("已连接"), L("未连接"))}
             </button>
-          ))}
-        </div>
-        {presets.filter((p) => p.id === activePreset).map((p) => (
-          <div key={p.id} className="stack" data-testid="preset-form" style={{ marginTop: 12, border: "1px solid var(--border, #ccc)", padding: 12 }}>
-            <p className="sub-row">{p.notes} {p.homepage && <a href={p.homepage} target="_blank" rel="noreferrer">{L("来源")}</a>}</p>
-            {p.trust === "community" && <p className="sub-row" style={{ color: "#b8860b" }}>{L("社区模板未做代码审计，请自行确认来源后再连接。")}</p>}
-            {p.command && <p className="sub-row">{L("启动命令：")}<code>npx -y {p.args.filter((a) => a !== "-y").join(" ")}</code></p>}
-            {p.credentials.map((c) => (
-              <label key={c.name} className="stack">
-                {c.label}
-                <input data-testid="preset-cred" type={c.type === "secret" ? "password" : "text"}
-                  value={presetCreds[c.name] ?? ""}
-                  placeholder={c.name}
-                  onChange={(e) => setPresetCreds({ ...presetCreds, [c.name]: e.target.value })} />
-                <small>{c.help}</small>
-              </label>
-            ))}
-            <div className="row actions">
-              <button data-testid="preset-connect" disabled={!!busy} onClick={() => void connectPreset(p)}>
-                {busy === `preset:${p.id}` ? L("连接中…") : L("连接并导入工具")}
+            {presets.map((p) => (
+              <button key={p.id} data-testid="preset-tile" className={"connect-entry" + (activeEntry === p.id ? " active" : "")} disabled={!!busy}
+                onClick={() => {
+                  setNotice(""); onError("");
+                  setActiveEntry(p.id); setPresetCreds({}); setDetailTab("connected");
+                  setDiscoverFor(""); setDiscovered([]); setSelectedTools([]); setExpandedTool(""); setJustImported([]);
+                }}>
+                <strong title={p.name}>{p.name}</strong>
+                <small title={entryNote(p)}>{entryNote(p)}</small>
+                {statusLine(presetConnected(p),
+                  p.kind === "builtin-bundle" ? L("已安装") : L("已连接"),
+                  p.kind === "builtin-bundle" ? L("未安装") : L("未连接"))}
               </button>
-              <button onClick={() => { setActivePreset(""); setPresetCreds({}); }}>{L("取消")}</button>
-            </div>
-          </div>
-        ))}
-        <details style={{ marginTop: 12 }} data-testid="m2-custom">
-          <summary>{L("自定义平台：直接粘贴端点清单 JSON（高级）")}</summary>
-          <textarea data-testid="m2-manifest" value={customManifest} rows={6}
-            onChange={(e) => setCustomManifest(e.target.value)}
-            placeholder={'{"id":"my-api","base_url":"https://api.example.com/v1","auth":{"kind":"bearer","cred_ref":"MY_TOKEN"},"endpoints":[...]}'} />
-          <div className="row actions"><button data-testid="m2-import" disabled={!!busy} onClick={() => void importCustom()}>{L("生成工具")}</button></div>
-        </details>
-      </section>
-      )}
-
-      {activeTab === "mcp" && (
-      <section className="card" data-testid="mcp-servers">
-        <h2>{L("MCP server 配置")} <span className="count">{servers.length}</span></h2>
-        <div className="row actions">
-          <button data-testid="builtin-tools-install" disabled={!!busy} onClick={() => void installBuiltin()}>
-            {busy === "install-builtin" ? L("安装中…") : L("安装内置工具（filesystem / shell / browser）")}
-          </button>
-        </div>
-        <p className="sub-row">
-          {L("内置 server 无需手工配置 mcp_servers.json；filesystem 限 sandbox 目录、shell 走只读白名单，")}
-          {L("browser 遇登录/验证码插人工门转人工（不绕过）。")}
-        </p>
-        <p className="sub-row">
-          {L("执行器会按此配置真连 MCP server（写 mcp_servers.json）。stdio 可填要透传的")}<strong>{L("环境变量名")}</strong>；
-          {L("值请自己写进 secrets.env：")}<code>{secretsPath || L("（启动后可见）")}</code>{L("（600 权限，不进配置/日志/git）。")}
-        </p>
-        <ul className="list">
-          {servers.map((s) => (
-            <li key={s.id} data-testid="mcp-server-item">
-              <div className="row"><strong>{s.id}</strong><span className="ver">{s.transport === "http" ? s.url : `${s.command} ${s.args.join(" ")}`}</span><span className="pill">{s.transport ?? "stdio"}</span></div>
-              {(s.env ?? []).length > 0 && <p className="sub-row">{L("透传 env 名：")}{s.env.join("、")}</p>}
-              {s.note && <p className="sub-row">{s.note}</p>}
-              <div className="row actions">
-                <button data-testid="mcp-discover" disabled={!!busy} onClick={() => void discover(s.id)}>
-                  {busy === `discover:${s.id}` ? L("发现中…") : L("发现/刷新工具")}
-                </button>
-                <button disabled={!!busy} onClick={() => void removeSrv(s.id)}>{L("删除")}</button>
+            ))}
+            {CUSTOM_PLATFORM_ENABLED && (
+              <button data-testid="custom-platform-tile" className={"connect-entry" + (activeEntry === "custom" ? " active" : "")} disabled={!!busy}
+                onClick={() => { setActiveEntry("custom"); setDetailTab("config"); setDiscoverFor(""); setDiscovered([]); setSelectedTools([]); setJustImported([]); setNotice(""); onError(""); }}>
+                <strong title={L("自定义平台")}>{L("自定义平台")}</strong>
+                <small title={L("粘贴 manifest 生成 HTTP 工具")}>{L("粘贴 manifest 生成 HTTP 工具")}</small>
+                {statusLine(!!customManifest.trim(), L("已配置"), L("未配置"))}
+              </button>
+            )}
+          </aside>
+          <div className="connect-detail">
+            {!activeEntry && <p className="sub-row">{L("请从左侧选一个入口开始，或点「发现/刷新工具」查看已连接 server 的工具。")}</p>}
+        {presets.filter((p) => p.id === activeEntry && p.kind !== "builtin-bundle").map((p) => {
+          const connected = presetConnected(p);
+          return (
+            <div key={p.id} className="stack">
+              <div className="detail-tabs" role="tablist">
+                <button type="button" className={detailTab === "connected" ? "on" : ""}
+                  onClick={() => setDetailTab("connected")}>{L("已连接")}</button>
+                <button type="button" className={detailTab === "config" ? "on" : ""}
+                  onClick={() => setDetailTab("config")}>{L("连接配置")}</button>
               </div>
-              {discoverFor === s.id && (
-                <div className="stack" data-testid="mcp-discover-panel">
-                  <p className="sub-row">
-                    {L("发现")} {discovered.length} {L("个工具（只读取工具清单，不调用）。导入后 id 为")} <code>{s.id}::{L("工具名")}</code>{L("，")}
-                    {L("默认低风险、启用但不授权，请到工具面板逐条授权。再次发现并导入同 id 工具即刷新其描述/配置。")}
-                  </p>
-                  {discovered.length === 0 ? <p className="empty">{L("该 server 未声明任何工具。")}</p> : (
-                    <ul className="list">
-                      {discovered.map((t) => (
-                        <li key={t.name} data-testid="mcp-discovered-tool">
-                          <label className="stack">
-                            <span className="row">
-                              <input type="checkbox" checked={selectedTools.includes(t.name)}
-                                onChange={(e) => setSelectedTools(e.target.checked
-                                  ? [...selectedTools, t.name]
-                                  : selectedTools.filter((n) => n !== t.name))} />
-                              <strong>{t.name}</strong>
-                              {t.readOnly && <span className="pill">{L("只读")}</span>}
-                            </span>
-                            {t.description && <p className="sub-row">{t.description}</p>}
-                            {t.schemaHint && <p className="sub-row"><code>{t.schemaHint}</code></p>}
-                          </label>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  <div className="row actions">
-                    <button data-testid="mcp-import" disabled={!!busy} onClick={() => void importSelected(s.id)}>
-                      {busy === `import:${s.id}` ? L("导入中…") : L("导入选中") + `（${selectedTools.length}）`}
-                    </button>
-                    <button disabled={!!busy} onClick={() => { setDiscoverFor(""); setDiscovered([]); setSelectedTools([]); }}>{L("取消")}</button>
-                  </div>
-                </div>
-              )}
-            </li>
-          ))}
-          {servers.length === 0 && <li className="empty">{L("暂无 MCP server 配置。")}</li>}
-        </ul>
-        <div className="stack">
-          <label className="stack">id <input value={newSrv.id} onChange={(e) => setNewSrv({ ...newSrv, id: e.target.value })} /></label>
-          <label className="stack">{L("传输方式")}
-            <ComboSelect options={TRANSPORT_OPTIONS} value={newSrv.transport ?? "stdio"}
-              onChange={(v) => setNewSrv({ ...newSrv, transport: v })} triggerClassName="combo-trigger form" menuWidth={260} />
-          </label>
-          {newSrv.transport === "http" ? (
-            <label className="stack">url <input value={newSrv.url ?? ""} onChange={(e) => setNewSrv({ ...newSrv, url: e.target.value })} placeholder="http://127.0.0.1:8891/" /></label>
-          ) : (
-            <>
-              <label className="stack">command <input value={newSrv.command} onChange={(e) => setNewSrv({ ...newSrv, command: e.target.value })} placeholder="npx / uvx / python3" /></label>
-              <label className="stack">{L("args（空格分隔）")} <input value={newSrv.args.join(" ")} onChange={(e) => setNewSrv({ ...newSrv, args: e.target.value.split(/\s+/).filter(Boolean) })} /></label>
-              <label className="stack">{L("透传 env 变量名（逗号分隔，只填名字不填值）")}
-                <input value={(newSrv.env ?? []).join(",")} onChange={(e) => setNewSrv({ ...newSrv, env: e.target.value.split(/[,，\s]+/).filter(Boolean) })} placeholder="SHOPIFY_STORE_DOMAIN,SHOPIFY_ACCESS_TOKEN" />
-              </label>
-            </>
-          )}
-          <label className="stack">{L("说明")} <input value={newSrv.note} onChange={(e) => setNewSrv({ ...newSrv, note: e.target.value })} /></label>
-          <div className="row actions"><button disabled={!!busy} onClick={() => void addSrv()}>{L("添加")}</button></div>
+              {detailTab === "connected"
+                ? (connected ? renderConnectedView(p) : <p className="empty">{L("尚未连接该平台，请到「连接配置」填写凭据。")}</p>)
+                : renderPresetForm(p)}
+            </div>
+          );
+        })}
+        {activeEntry === "builtin" && presets.filter((p) => p.kind === "builtin-bundle").map((p) => (
+          <div key={p.id}>{renderBuiltinForm(p)}</div>
+        ))}
+        {activeEntry === "custom" && CUSTOM_PLATFORM_ENABLED && (
+          <div className="stack connect-card" data-testid="custom-platform-form">
+            <p className="sub-row">{L("直接粘贴端点清单 JSON，生成 kind:http 工具。")}</p>
+            <textarea data-testid="m2-manifest" value={customManifest} rows={6}
+              onChange={(e) => setCustomManifest(e.target.value)}
+              placeholder={'{"id":"my-api","base_url":"https://api.example.com/v1","auth":{"kind":"bearer","cred_ref":"MY_TOKEN"},"endpoints":[...]}'} />
+            <div className="row actions"><button data-testid="m2-import" disabled={!!busy} onClick={() => void importCustom()}>{L("生成工具")}</button></div>
+          </div>
+        )}
+        {activeEntry === "manual" && (
+          <div className="stack">
+            <div className="detail-tabs" role="tablist">
+              <button type="button" className={detailTab === "connected" ? "on" : ""}
+                onClick={() => setDetailTab("connected")}>{L("已连接")}</button>
+              <button type="button" className={detailTab === "config" ? "on" : ""}
+                onClick={() => setDetailTab("config")}>{L("连接配置")}</button>
+            </div>
+            {detailTab === "connected" ? (
+              <div className="stack connect-servers" data-testid="mcp-servers">
+                <ul className="list">
+                  {visibleServers.map((s) => renderServerCard(s))}
+                  {visibleServers.length === 0 && <li className="empty">{L("当前入口未连接 MCP server。")}</li>}
+                </ul>
+              </div>
+            ) : (
+              <div className="stack connect-card" data-testid="manual-mcp-form">
+                <label className="stack">id <input value={newSrv.id} onChange={(e) => setNewSrv({ ...newSrv, id: e.target.value })} /></label>
+                <label className="stack">{L("传输方式")}
+                  <ComboSelect options={TRANSPORT_OPTIONS} value={newSrv.transport ?? "stdio"}
+                    onChange={(v) => setNewSrv({ ...newSrv, transport: v })} triggerClassName="combo-trigger form" menuWidth={260} />
+                </label>
+                {newSrv.transport === "http" ? (
+                  <label className="stack">url <input value={newSrv.url ?? ""} onChange={(e) => setNewSrv({ ...newSrv, url: e.target.value })} placeholder="http://127.0.0.1:8891/" /></label>
+                ) : (
+                  <>
+                    <label className="stack">command <input value={newSrv.command} onChange={(e) => setNewSrv({ ...newSrv, command: e.target.value })} placeholder="npx / uvx / python3" /></label>
+                    <label className="stack">{L("args（空格分隔）")} <input value={newSrv.args.join(" ")} onChange={(e) => setNewSrv({ ...newSrv, args: e.target.value.split(/\s+/).filter(Boolean) })} /></label>
+                    <label className="stack">{L("透传 env 变量名（逗号分隔，只填名字不填值）")}
+                      <input value={(newSrv.env ?? []).join(",")} onChange={(e) => setNewSrv({ ...newSrv, env: e.target.value.split(/[,，\s]+/).filter(Boolean) })} placeholder="SHOPIFY_STORE_DOMAIN,SHOPIFY_ACCESS_TOKEN" />
+                    </label>
+                  </>
+                )}
+                <label className="stack">{L("说明")} <input value={newSrv.note} onChange={(e) => setNewSrv({ ...newSrv, note: e.target.value })} /></label>
+                <p className="sub-row">
+                  {L("执行器会按此配置真连 MCP server（写 mcp_servers.json）。stdio 可填要透传的")}<strong>{L("环境变量名")}</strong>；
+                  {L("值请自己写进 secrets.env：")}<code>{secretsPath || L("（启动后可见）")}</code>{L("（600 权限，不进配置/日志/git）。")}
+                </p>
+                <div className="row actions"><button disabled={!!busy} onClick={() => void addSrv()}>{L("添加")}</button></div>
+              </div>
+            )}
+          </div>
+        )}
+        </div>
         </div>
       </section>
       )}

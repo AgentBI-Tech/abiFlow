@@ -144,6 +144,18 @@ pub fn connect_mcp(server_id: &str) -> AppResult<McpClient<Box<dyn McpTransport>
             })?;
             pass_env.push((name.clone(), value));
         }
+        // npx/node 子进程注入 IPv4 DNS 垫片：部分环境 undici fetch 走 IPv6 会 ETIMEDOUT。
+        // 垫片随二进制分发，写到 data dir；NODE_OPTIONS 追加已有值不覆盖。
+        if server.command == "npx" || server.command == "node" {
+            let patch = crate::infra::presets::ensure_ipv4_patch(&app_config::data_dir()?)
+                .map_err(|e| AppError::McpUnavailable(format!("写 IPv4 DNS 垫片失败: {e}")))?;
+            let require = format!("--require \"{}\"", patch.display());
+            let options = match std::env::var("NODE_OPTIONS") {
+                Ok(v) if !v.trim().is_empty() => format!("{} {}", v.trim(), require),
+                _ => require,
+            };
+            pass_env.push(("NODE_OPTIONS".to_string(), options));
+        }
         McpClient::new(Box::new(StdioTransport::spawn_with_env(&server.command, &server.args, &pass_env)?))
     };
     client.initialize()?;

@@ -43,10 +43,20 @@ pub struct Preset {
 const SHOPIFY: &str = include_str!("../../presets/shopify.json");
 const WOOCOMMERCE: &str = include_str!("../../presets/woocommerce.json");
 const GA4: &str = include_str!("../../presets/ga4.json");
+const BUILTIN: &str = include_str!("../../presets/builtin.json");
+const IPV4_DNS_PATCH: &str = include_str!("../../presets/ipv4-dns-patch.cjs");
+
+/// 把 IPv4 DNS 垫片写到 data dir 并返回路径。垫片随二进制分发（include_str!），
+/// 不依赖 /tmp 等本机临时文件，用户机器同样可用；每次覆盖保证与二进制版本一致。
+pub fn ensure_ipv4_patch(data_dir: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    let path = data_dir.join("ipv4-dns-patch.cjs");
+    std::fs::write(&path, IPV4_DNS_PATCH)?;
+    Ok(path)
+}
 
 pub fn preset_list() -> Vec<Preset> {
     let mut out = Vec::new();
-    for raw in [SHOPIFY, WOOCOMMERCE, GA4] {
+    for raw in [SHOPIFY, WOOCOMMERCE, GA4, BUILTIN] {
         if let Ok(p) = serde_json::from_str::<Preset>(raw) { out.push(p); }
     }
     out
@@ -56,9 +66,10 @@ pub fn preset_list() -> Vec<Preset> {
 mod tests {
     use super::*;
     #[test]
-    fn three_presets_with_trust() {
+    fn four_presets_with_trust() {
         let list = preset_list();
-        assert_eq!(list.len(), 3);
+        assert_eq!(list.len(), 4);
+        assert!(list.iter().any(|p| p.id == "builtin" && p.kind.as_deref() == Some("builtin-bundle") && p.credentials.is_empty()));
         assert!(list.iter().any(|p| p.id == "shopify-admin" && p.trust == "community"));
         assert!(list.iter().any(|p| p.id == "ga4" && p.manifest.is_some() && p.kind.as_deref() == Some("rest-bridge")));
         assert!(list.iter().all(|p| p.default_grant == "none"));

@@ -11,8 +11,10 @@
   "credentials": [
     { "name": "SHOPIFY_STORE_DOMAIN", "label": "店铺域名", "type": "text", "required": true,
       "help": "如 abi-test-store.myshopify.com（不含 https://）" },
-    { "name": "SHOPIFY_ACCESS_TOKEN", "label": "Admin API access token", "type": "secret", "required": true,
-      "help": "Shopify Dev Dashboard 建 app → client credentials grant 换取 token（shpu… 新模型）；旧式 shpat_ 仅老 app 可用" }
+    { "name": "SHOPIFY_CLIENT_ID", "label": "Client ID", "type": "text", "required": true,
+      "help": "Dev Dashboard 建 app 后显示的 Client ID（新 app 已无静态 token）" },
+    { "name": "SHOPIFY_CLIENT_SECRET", "label": "Client Secret", "type": "secret", "required": true,
+      "help": "Dev Dashboard 同页的 Client Secret；应用自动换取 token 并定期重换，无需手动填 token" }
   ],
   "discovery": "auto",
   "default_grant": "none",
