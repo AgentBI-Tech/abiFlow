@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::models::{AppError, AppResult};
 
-/// SOP AST 节点类型（实现设计 §4，7 种）。
+/// SOP AST 节点类型（实现设计 §4 + v13 通用人工审阅循环，8 种）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeType {
@@ -15,6 +15,7 @@ pub enum NodeType {
     HumanGate,
     Condition,
     Acceptance,
+    ReviewLoop,
     End,
 }
 
@@ -27,12 +28,12 @@ pub struct SopNode {
 }
 
 /// 节点的有效 owner（v0.5）：
-/// - human_gate / acceptance 恒为 human（结构性人工检查点，永不自动放行）。
+/// - human_gate / acceptance / review_loop 恒为 human（结构性人工检查点，永不自动放行）。
 /// - agent_step / mcp_tool 可由 config.owner 指定 human|agent，默认 agent。
 ///   标注 human 表示「该步产出需人确认后才作数」，是可被经验放权升级的对象。
 pub fn effective_owner(node: &SopNode) -> &'static str {
     match node.node_type {
-        NodeType::HumanGate | NodeType::Acceptance => "human",
+        NodeType::HumanGate | NodeType::Acceptance | NodeType::ReviewLoop => "human",
         _ => match node.config.get("owner").and_then(|v| v.as_str()) {
             Some("human") => "human",
             _ => "agent",
@@ -154,6 +155,16 @@ impl SopDefinition {
                         return Err(AppError::InvalidInput(format!("工具未注册：{}", tool)));
                     }
                 }
+                NodeType::ReviewLoop => {
+                    if self.outgoing(&n.id).is_empty() {
+                        return Err(AppError::InvalidInput(format!("review_loop {} 无出边", n.id)));
+                    }
+                    if let Some(max) = n.config.get("max_items").and_then(|v| v.as_i64()) {
+                        if max <= 0 || max > 10000 {
+                            return Err(AppError::InvalidInput(format!("review_loop {} max_items 须在 1..=10000", n.id)));
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -184,7 +195,7 @@ impl SopDefinition {
                         let has_gate = stack[start..]
                             .iter()
                             .filter_map(|n| def.node(n))
-                            .any(|n| n.node_type == NodeType::HumanGate);
+                            .any(|n| matches!(n.node_type, NodeType::HumanGate | NodeType::ReviewLoop));
                         if !has_gate {
                             return Err(AppError::InvalidInput(format!(
                                 "非法环：{} -> {}（未经过 human_gate）", e.from, e.to

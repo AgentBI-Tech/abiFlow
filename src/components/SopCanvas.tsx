@@ -13,17 +13,18 @@ type AstDef = { version?: number; nodes: AstNode[]; edges: AstEdge[] };
 
 const TYPE_LABEL: Record<string, string> = {
   start: "开始", agent_step: "Agent 步骤", mcp_tool: "工具调用",
-  human_gate: "人工门", condition: "条件分支", acceptance: "验收门", end: "结束",
+  human_gate: "人工门", condition: "条件分支", acceptance: "验收门", review_loop: "审阅循环", end: "结束",
 };
 const typeLabel = (t: string) => L(TYPE_LABEL[t] ?? t);
 const TYPE_COLOR: Record<string, string> = {
   start: "#0284c7", agent_step: "#7c3aed", mcp_tool: "#2563eb",
-  human_gate: "#d97706", condition: "#0d9488", acceptance: "#059669", end: "#475569",
+  human_gate: "#d97706", condition: "#0d9488", acceptance: "#059669", review_loop: "#b45309", end: "#475569",
 };
 // 节点明细面板的字段名（中文原文作为动态 L() 源串，进字典）。
 const FIELD_LABEL: Record<string, string> = {
   tool: "工具 id", args: "参数", goal: "任务目标", owner: "归属",
   reason: "原因标识", prompt: "人工提示", expr: "条件表达式", criteria: "判定标准",
+  source: "上游节点", items_path: "审阅项字段", max_items: "最多项数", dir: "本机目录", patterns: "扩展名过滤",
 };
 
 const NODE_W = 188;
@@ -44,6 +45,7 @@ function nodeDetail(n: AstNode): string {
       const k = Array.isArray(c.criteria) ? c.criteria.length : 0;
       return `${k} ${L("条判定标准")}`;
     }
+    case "review_loop": return `${L("逐项审阅")} · ${String(typeof c.dir === "string" && c.dir ? c.dir : (c.items_path ?? "review_items"))}`;
     default: return "";
   }
 }

@@ -1,12 +1,16 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { isTauri } from "@tauri-apps/api/core";
 import {
+  artifactRead,
   gateDecide as gateDecideApi,
   runArbitrate as runArbitrateApi,
   runControl as runControlApi,
   runRetry as runRetryApi,
-  type AcceptanceRow, type GateRow, type RunDetail, type StepRow,
+  type AcceptanceRow, type ArtifactContent, type ArtifactRow,
+  type GateRow, type RunDetail, type StepRow,
 } from "../lib/ipc";
 import { L } from "../lib/i18n";
+import ArtifactView from "./ArtifactView";
 
 // 运行时结果面板：默认展示人类可读的「要点」，原始 JSON 折叠预览。
 // 2026-12-22：人工操作（人工门批准/驳回、仲裁/重试、人工干预）从甘特图主区迁入，
@@ -36,6 +40,16 @@ function scalar(v: unknown, key: string): string {
   }
   const s = typeof v === "string" ? v : String(v);
   return s.length > 80 ? `${s.slice(0, 80)}…` : s;
+}
+
+/** 审阅门 prompt 形如「… · 第 3/10 项 · 文件名」，抽出进度与当前项标题。 */
+function reviewProgress(prompt: string): { label: string; title: string } | null {
+  const m = prompt.match(/\u7b2c\s*(\d+)\s*\/\s*(\d+)\s*\u9879(?:\s*\u00b7\s*(.+))?$/);
+  if (!m) return null;
+  return {
+    label: L("第 {k}/{n} 项").replace("{k}", m[1]).replace("{n}", m[2]),
+    title: m[3] ?? "",
+  };
 }
 
 /** 把巨大的工具输出压成几行要点：status + body 里的标量字段，容器只标大小。 */
@@ -81,12 +95,24 @@ export default function StepResultPanel({
   acceptance,
   gates,
   detail,
+  reviewMode,
   busy,
   arbNote,
   onArbNote,
   onAct,
   pathTarget,
   onPathTarget,
+  artifacts,
+  activeArtifactId,
+  onSelectArtifact,
+  pinnedNotice,
+  onJumpLatest,
+  exportDir,
+  onExportDirChange,
+  onSaveArtifacts,
+  savedPaths,
+  rootDir,
+  onRootDirChange,
 }: {
   step: StepRow | null;
   runId: string;
@@ -96,15 +122,52 @@ export default function StepResultPanel({
   acceptance: AcceptanceRow[];
   gates: GateRow[];
   detail: RunDetail | null;
+  reviewMode: boolean;
   busy: string | null;
   arbNote: string;
   onArbNote: (v: string) => void;
   onAct: (label: string, fn: () => Promise<unknown>) => Promise<void>;
   pathTarget: string;
   onPathTarget: (v: string) => void;
+  artifacts: ArtifactRow[];
+  activeArtifactId: string | null;
+  onSelectArtifact: (id: string | null) => void;
+  pinnedNotice: string | null;
+  onJumpLatest: () => void;
+  exportDir: string;
+  onExportDirChange: (v: string) => void;
+  onSaveArtifacts: (ids: string[]) => void;
+  savedPaths: string[];
+  rootDir: string;
+  onRootDirChange: (v: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [showInput, setShowInput] = useState(false);
+  const [content, setContent] = useState<ArtifactContent | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [dirDraft, setDirDraft] = useState(exportDir);
+  const [rootDraft, setRootDraft] = useState(rootDir);
+  const reviewBodyRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => { setDirDraft(exportDir); }, [exportDir]);
+  useEffect(() => { setRootDraft(rootDir); }, [rootDir]);
+  const pendingGates = detail?.gates.filter((g) => g.decidedAt === null) ?? [];
+  const reviewGate = pendingGates.find((g) => g.reason === "review_item") ?? null;
+  // reviewMode 由 App 按 run 粘连，两项间短暂无待决门时仍保持同一审阅面板。
+  // 审阅模式下只展示当前项（本轮最新产物），不看历史产物条。
+  const reviewArtifact = artifacts[artifacts.length - 1] ?? null;
+  const viewedArtifactId = reviewMode ? (reviewArtifact?.id ?? null) : activeArtifactId;
+
+  useEffect(() => {
+    if (!viewedArtifactId) { setContent(null); return; }
+    let alive = true;
+    // 切换审阅项时保留上一项内容直到新内容到达，避免空白闪烁与滚动条跳动。
+    void artifactRead(viewedArtifactId, !isTauri()).then((c) => { if (alive) setContent(c); }).catch(() => {});
+    return () => { alive = false; };
+  }, [viewedArtifactId]);
+  useEffect(() => {
+    if (reviewBodyRef.current) reviewBodyRef.current.scrollTop = 0;
+  }, [viewedArtifactId]);
   const output = step?.outputJson ?? null;
   const input = step?.inputJson ?? null;
   const rows = summaryRows(output);
@@ -122,6 +185,41 @@ export default function StepResultPanel({
     } catch {
       // 非安全上下文下剪贴板不可用，静默不打断查看。
     }
+  }
+
+  // 逐项审阅模式：大图直接铺满 + 底部常驻操作条；通用运维控件与历史产物条全部隐藏。
+  if (reviewMode) {
+    const prog = reviewProgress(reviewGate?.prompt ?? "");
+    return (
+      <aside className="step-result-panel review-mode" data-testid="step-result-panel" data-run-id={runId}>
+        <header className="srp-head srp-review-head">
+          <strong>{L("逐项审阅")}</strong>
+          <div className="row">
+            {prog && <span className="ver">{prog.label}</span>}
+            <button className="srp-close" data-srp-close onClick={onClose} title={L("关闭")}>×</button>
+          </div>
+        </header>
+        <div className="srp-review-body" ref={reviewBodyRef} data-testid="review-body">
+          {content ? <ArtifactView content={content} large /> : <p className="srp-empty">{reviewGate?.prompt ?? ""}</p>}
+        </div>
+        <footer className="srp-review-bar" data-testid="review-bar">
+          <div className="srp-review-info">
+            <strong title={prog?.title || reviewArtifact?.title || ""}>{prog?.title || reviewArtifact?.title || ""}</strong>
+            {prog && <span className="ver">{prog.label}</span>}
+          </div>
+          <div className="row actions">
+            <button disabled={!!busy || !reviewGate} data-gate-action="reject"
+              onClick={() => reviewGate && onAct(L("终止审阅"), () => gateDecideApi(reviewGate.id, "reject"))}>
+              {L("终止审阅")}
+            </button>
+            <button disabled={!!busy || !reviewGate} data-gate-action="approve"
+              onClick={() => reviewGate && onAct(L("继续下一项"), () => gateDecideApi(reviewGate.id, "approve"))}>
+              {L("继续下一项")}
+            </button>
+          </div>
+        </footer>
+      </aside>
+    );
   }
 
   return (
@@ -145,12 +243,14 @@ export default function StepResultPanel({
             if (!pending.length) return null;
             const reasonZh: Record<string, string> = {
               anomaly_review: L("异常清单审核"), pause: L("暂停确认"), takeover: L("人工接管确认"),
-              acceptance: L("验收确认"),
+              acceptance: L("验收确认"), review_item: L("审阅项"),
             };
             return (
               <div className="stack gantt-action-box gate-top" data-testid="gate-approve-box">
                 <h3>{L("待你处理")} · {pending.length} {L("个人工门")}</h3>
-                <p className="sub-row">{L("危险操作（退款 / 补发 / 补偿）必须在这里由人确认；批准或驳回后，流程才会继续。")}</p>
+                <p className="sub-row">{pending.some((g) => g.reason === "review_item")
+                  ? L("看完当前项后点继续下一项；点终止则优雅收尾。")
+                  : L("危险操作（退款 / 补发 / 补偿）必须在这里由人确认；批准或驳回后，流程才会继续。")}</p>
                 {pending.map((g) => (
                   <div className="gate-card" key={g.id} data-gate-id={g.id}>
                     <div className="row">
@@ -160,9 +260,9 @@ export default function StepResultPanel({
                     <p className="sub-row">{g.prompt}</p>
                     <div className="row actions">
                       <button disabled={!!busy} data-gate-action="approve"
-                        onClick={() => onAct(L("批准"), () => gateDecideApi(g.id, "approve", arbNote || undefined))}>{L("批准通过")}</button>
+                        onClick={() => onAct(L("批准"), () => gateDecideApi(g.id, "approve", arbNote || undefined))}>{g.reason === "review_item" ? L("继续下一项") : L("批准通过")}</button>
                       <button disabled={!!busy} data-gate-action="reject"
-                        onClick={() => onAct(L("驳回"), () => gateDecideApi(g.id, "reject", arbNote || undefined))}>{L("驳回")}</button>
+                        onClick={() => onAct(L("驳回"), () => gateDecideApi(g.id, "reject", arbNote || undefined))}>{g.reason === "review_item" ? L("终止审阅") : L("驳回")}</button>
                     </div>
                   </div>
                 ))}
@@ -197,8 +297,9 @@ export default function StepResultPanel({
             </div>
           )}
           {!["done", "failed", "cancelled"].includes(detail.run.status) && (
-            <div className="stack gantt-action-box" data-testid="control-box">
-              <h3>{L("人工干预（保留上下文）")}</h3>
+            <details className="stack gantt-action-box control-box" data-testid="control-box"
+              open={detail.gates.filter((g) => g.decidedAt === null).length === 0}>
+              <summary>{L("人工干预（保留上下文）")}</summary>
               <p className="sub-row">{L("接管把当前步交给人工；改路径只改本次 run 的剩余节点。暂停 / 恢复只放行「暂停门」，不绕过真实人工门——真实人工门请在上方批准。")}</p>
               <label className="stack">{L("改路径目标节点 id（当前步骤见上方步骤列表）")}
                 <input value={pathTarget} onChange={(e) => onPathTarget(e.target.value)} placeholder={L("如 n3")} />
@@ -224,15 +325,23 @@ export default function StepResultPanel({
                 )}
                 <button disabled={!!busy} onClick={() => onAct(L("改路径"), () => runControlApi(detail.run.id, "change_path", pathTarget, arbNote || undefined))}>{L("改路径")}</button>
               </div>
-            </div>
+            </details>
           )}
         </div>
       )}
 
-      {!step ? (
-        <p className="srp-empty">{L("点击任意步骤查看输出")}</p>
-      ) : (
-        <>
+      <div className="srp-body">
+        {pinnedNotice && (
+          <div className="srp-pinned" data-testid="srp-pinned">
+            <span>{pinnedNotice}</span>
+            <button disabled={!!busy} onClick={onJumpLatest}>{L("跳到最新")}</button>
+          </div>
+        )}
+        {content && <ArtifactView content={content} />}
+        {!content && (!step ? (
+          <p className="srp-empty">{L("点击任意步骤查看输出")}</p>
+        ) : (
+          <>
           <div className="srp-meta" data-srp-meta>
             <span data-srp-seq>#{step.seq}</span>
             <span data-srp-node>{step.nodeType}</span>
@@ -293,8 +402,58 @@ export default function StepResultPanel({
               {showInput && <pre data-srp-input>{input}</pre>}
             </section>
           )}
-        </>
-      )}
+          </>
+        ))}
+      </div>
+
+      {/* 产物条常驻底部：缩略标签多选 + 保存到目录 + 路径明确展示 */}
+      <div className="srp-artifact-bar" data-testid="srp-artifact-bar">
+        <div className="row srp-artifact-head">
+          <span>{L("产物")} ({artifacts.length})</span>
+          {activeArtifactId && <button onClick={() => onSelectArtifact(null)}>{L("步骤要点")}</button>}
+          <button disabled={!!busy || selectedIds.length === 0}
+            onClick={() => onSaveArtifacts(selectedIds)}>{L("保存到目录")}{selectedIds.length ? ` (${selectedIds.length})` : ""}</button>
+        </div>
+        {artifacts.length > 0 ? (
+          <div className="srp-artifact-chips">
+            {artifacts.map((a) => (
+              <div key={a.id} className={`art-chip${activeArtifactId === a.id ? " on" : ""}`}>
+                <input type="checkbox" title={L("选择保存")}
+                  checked={selectedIds.includes(a.id)}
+                  onChange={(e) => setSelectedIds(e.target.checked
+                    ? [...selectedIds, a.id]
+                    : selectedIds.filter((x) => x !== a.id))} />
+                <button type="button" className="art-chip-name" title={`${a.title} · ${a.mime}`}
+                  onClick={() => onSelectArtifact(a.id)}>{a.title}</button>
+                <span className="ver">{Math.max(1, Math.round(a.sizeBytes / 1024))}KB</span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="srp-artifact-empty">{L("暂无产物（工具输出带 artifacts 时显示）")}</p>
+        )}
+        <details className="srp-paths">
+          <summary>{L("产物与保存路径")}</summary>
+          <div className="stack">
+            <label className="stack">{L("产物根目录")}
+              <input value={rootDraft} placeholder={L("填写产物根目录")}
+                onChange={(e) => setRootDraft(e.target.value)}
+                onBlur={() => { if (rootDraft.trim() && rootDraft !== rootDir) onRootDirChange(rootDraft.trim()); }} />
+            </label>
+            <label className="stack">{L("保存到目录")}
+              <input value={dirDraft} placeholder={L("填写保存目录")}
+                onChange={(e) => setDirDraft(e.target.value)}
+                onBlur={() => { if (dirDraft.trim() && dirDraft !== exportDir) onExportDirChange(dirDraft.trim()); }} />
+            </label>
+            {savedPaths.length > 0 && (
+              <div className="stack">
+                <span>{L("最近保存位置")}</span>
+                <ul className="srp-saved-list">{savedPaths.map((p) => <li key={p} title={p}>{p}</li>)}</ul>
+              </div>
+            )}
+          </div>
+        </details>
+      </div>
     </aside>
   );
 }

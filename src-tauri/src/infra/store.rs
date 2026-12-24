@@ -536,11 +536,24 @@ pub fn insert_gate(
     prompt: &str,
     payload_json: Option<&str>,
 ) -> AppResult<String> {
+    insert_gate_iter(conn, run_id, step_id, reason, prompt, payload_json, 0)
+}
+
+/// 带迭代序号的人工门（review_loop 逐项暂停用）：同一 step 的每一轮门彼此独立。
+pub fn insert_gate_iter(
+    conn: &Connection,
+    run_id: &str,
+    step_id: &str,
+    reason: &str,
+    prompt: &str,
+    payload_json: Option<&str>,
+    iteration: i64,
+) -> AppResult<String> {
     let id = new_id("gate");
     conn.execute(
-        "INSERT INTO human_gates(id,run_id,step_id,reason,prompt,payload_json,requested_at) \
-         VALUES(?1,?2,?3,?4,?5,?6,?7)",
-        params![id, run_id, step_id, reason, prompt, payload_json, now_secs()],
+        "INSERT INTO human_gates(id,run_id,step_id,reason,prompt,payload_json,requested_at,iteration) \
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+        params![id, run_id, step_id, reason, prompt, payload_json, now_secs(), iteration],
     )
     .map_err(|e| AppError::Db(e.to_string()))?;
     events::emit(
@@ -850,13 +863,14 @@ pub enum GateState {
     Rejected,
 }
 
-pub fn gate_state_for_step(conn: &Connection, step_id: &str) -> AppResult<GateState> {
+/// 按 (step_id, iteration) 查该轮人工门的最新裁决；review_loop 之外 iteration 恒 0。
+pub fn gate_state_for_step(conn: &Connection, step_id: &str, iteration: i64) -> AppResult<GateState> {
     let decisions: Vec<Option<String>> = {
         let mut stmt = conn
-            .prepare("SELECT decision FROM human_gates WHERE step_id=?1 ORDER BY requested_at DESC")
+            .prepare("SELECT decision FROM human_gates WHERE step_id=?1 AND iteration=?2 ORDER BY requested_at DESC, rowid DESC")
             .map_err(|e| AppError::Db(e.to_string()))?;
         let rows = stmt
-            .query_map(params![step_id], |r| r.get::<_, Option<String>>(0))
+            .query_map(params![step_id, iteration], |r| r.get::<_, Option<String>>(0))
             .map_err(|e| AppError::Db(e.to_string()))?;
         rows.filter_map(|r| r.ok()).collect()
     };
@@ -867,6 +881,93 @@ pub fn gate_state_for_step(conn: &Connection, step_id: &str) -> AppResult<GateSt
         None => Ok(GateState::Pending),
         Some(d) if matches!(d.as_str(), "approve" | "input" | "takeover") => Ok(GateState::Approved),
         Some(_) => Ok(GateState::Rejected),
+    }
+}
+
+// ---- v13 通用人工审阅循环 ----
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ReviewState {
+    pub items: Vec<serde_json::Value>,
+    pub idx: usize,
+    pub total: usize,
+    pub status: String,
+}
+
+pub fn get_review_state(conn: &Connection, run_id: &str, node_id: &str) -> AppResult<Option<ReviewState>> {
+    let row: Option<(String, i64, i64, String)> = conn
+        .query_row(
+            "SELECT items_json, idx, total, status FROM review_state WHERE run_id=?1 AND node_id=?2",
+            params![run_id, node_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .map_err(|e| AppError::Db(e.to_string()))?;
+    let Some((items_json, idx, total, status)) = row else { return Ok(None); };
+    let items: Vec<serde_json::Value> = serde_json::from_str(&items_json)
+        .map_err(|e| AppError::Db(format!("review_state 解析失败：{}", e)))?;
+    Ok(Some(ReviewState { items, idx: idx.max(0) as usize, total: total.max(0) as usize, status }))
+}
+
+pub fn upsert_review_state(conn: &Connection, run_id: &str, node_id: &str, state: &ReviewState) -> AppResult<()> {
+    let items_json = serde_json::to_string(&state.items)
+        .map_err(|e| AppError::Db(format!("review_state 序列化失败：{}", e)))?;
+    conn.execute(
+        "INSERT INTO review_state(run_id,node_id,items_json,idx,total,status,updated_at) \
+         VALUES(?1,?2,?3,?4,?5,?6,?7) \
+         ON CONFLICT(run_id,node_id) DO UPDATE SET \
+           items_json=excluded.items_json, idx=excluded.idx, total=excluded.total, \
+           status=excluded.status, updated_at=excluded.updated_at",
+        params![run_id, node_id, items_json, state.idx as i64, state.total as i64, state.status, now_secs()],
+    )
+    .map_err(|e| AppError::Db(e.to_string()))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod review_loop_tests {
+    use super::*;
+    use crate::infra::db;
+    use serde_json::json;
+
+    fn setup() -> Connection {
+        let conn = db::open_in_memory().unwrap();
+        conn.execute("INSERT INTO sops(id,name,version,trigger_json,definition,risk,owner_policy,created_at,updated_at) VALUES ('s1','t',1,'{}','{\"nodes\":[],\"edges\":[]}','low','hybrid',1,1)", []).unwrap();
+        conn.execute("INSERT INTO runs(id,sop_id,sop_version,status,mode,trigger_by) VALUES ('r1','s1',1,'running','build','test')", []).unwrap();
+        conn.execute("INSERT INTO steps(id,run_id,seq,node_type,owner,status) VALUES ('st1','r1',1,'review_loop','human','wait_human')", []).unwrap();
+        conn
+    }
+
+    #[test]
+    fn gate_iterations_are_independent() {
+        let conn = setup();
+        let g0 = insert_gate_iter(&conn, "r1", "st1", "review_item", "第 1 项", None, 0).unwrap();
+        assert_eq!(gate_state_for_step(&conn, "st1", 0).unwrap(), GateState::Pending);
+        decide_gate(&conn, &g0, "approve", None).unwrap();
+        assert_eq!(gate_state_for_step(&conn, "st1", 0).unwrap(), GateState::Approved);
+        assert_eq!(gate_state_for_step(&conn, "st1", 1).unwrap(), GateState::None);
+
+        let g1 = insert_gate_iter(&conn, "r1", "st1", "review_item", "第 2 项", None, 1).unwrap();
+        assert_eq!(gate_state_for_step(&conn, "st1", 1).unwrap(), GateState::Pending);
+        decide_gate(&conn, &g1, "reject", None).unwrap();
+        assert_eq!(gate_state_for_step(&conn, "st1", 1).unwrap(), GateState::Rejected);
+        assert_eq!(gate_state_for_step(&conn, "st1", 0).unwrap(), GateState::Approved);
+    }
+
+    #[test]
+    fn review_state_roundtrip() {
+        let conn = setup();
+        let st = ReviewState {
+            items: vec![json!({"path": "/tmp/a.png"}), json!({"path": "/tmp/b.png"})],
+            idx: 1, total: 2, status: "reviewing".into(),
+        };
+        upsert_review_state(&conn, "r1", "rv1", &st).unwrap();
+        let got = get_review_state(&conn, "r1", "rv1").unwrap().unwrap();
+        assert_eq!(got.idx, 1);
+        assert_eq!(got.total, 2);
+        assert_eq!(got.items.len(), 2);
+        assert_eq!(got.status, "reviewing");
+        assert!(get_review_state(&conn, "r1", "other").unwrap().is_none());
     }
 }
 

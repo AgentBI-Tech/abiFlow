@@ -15,7 +15,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["protocol-asset"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # bundled 自带 SQLite 源码编译，避免各平台系统库版本差异；只对 v0.1 建表够用。
@@ -29,6 +29,8 @@ sha2 = "0.10"
 getrandom = "0.3"
 # 启动时从 <app_data_dir>/abiflow/llm.env 加载 LLM 配置；密钥只从 env 读、不进 config.json/代码。
 dotenvy = "0.15"
+# 工具产物 base64 图片落盘（仅本地解码，不进日志/DB）。
+base64 = "0.22"
 
 [dev-dependencies]
 tempfile = "3"

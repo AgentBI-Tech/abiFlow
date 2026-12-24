@@ -473,7 +473,8 @@ pub fn gate_decide(
     store::decide_gate(&conn, &payload.gate_id, decision, payload.note.as_deref())?;
 
     match decision {
-        "reject" | "cancel" => {
+        // review_item 的「终止审阅」不是失败驳回：交给引擎走 terminated 分支优雅收尾。
+        "reject" | "cancel" if gate.reason != "review_item" => {
             let verdict = if decision == "reject" { "fail" } else { "partial" };
             store::update_run_status(&conn, &gate.run_id, "failed", Some(verdict), Some("人工驳回/取消"))?;
         }

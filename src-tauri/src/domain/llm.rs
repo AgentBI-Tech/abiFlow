@@ -337,9 +337,20 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let srv = std::thread::spawn(move || {
             let (mut sock, _) = listener.accept().unwrap();
+            let mut req = String::new();
             let mut buf = [0u8; 4096];
-            let n = sock.read(&mut buf).unwrap();
-            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            // 请求可能被拆成多次 read（头/体分包），读到 Content-Length 指定长度为止。
+            loop {
+                let n = sock.read(&mut buf).unwrap();
+                if n == 0 { break; }
+                req.push_str(&String::from_utf8_lossy(&buf[..n]));
+                let (head, body) = match req.split_once("\r\n\r\n") { Some(v) => v, None => continue };
+                let need = head.lines().find_map(|l| {
+                    l.to_ascii_lowercase().strip_prefix("content-length: ")
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                }).unwrap_or(0);
+                if body.len() >= need { break; }
+            }
             let body = r#"{"choices":[{"message":{"role":"assistant","content":"OK-FROM-FAKE"}}]}"#;
             write!(sock,
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",

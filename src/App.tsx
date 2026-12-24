@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react
 import { listen } from "@tauri-apps/api/event";
 import {
   LayoutDashboard, Workflow, Wrench, Puzzle, BookOpen, Sparkles, Settings2, LogIn, UserRound, LockKeyhole, ChevronDown, ChartNoAxesCombined,
-  ListTree, Pencil, Eye, Columns3, FilePlus2, Trash2, CalendarClock, Square, LayoutGrid, GripVertical,
+  ListTree, Pencil, Eye, Columns3, FilePlus2, Trash2, CalendarClock, Square, LayoutGrid, GripVertical, CircleHelp,
 } from "lucide-react";
 import ToolsPanel from "./components/ToolsPanel";
 import StageSelect, { StageBadge } from "./components/StageSelect";
@@ -25,6 +25,12 @@ import RunGantt from "./components/RunGantt";
 import StepResultPanel, { stepBrief } from "./components/StepResultPanel";
 import abiLogo from "./assets/abilogo.svg";
 import {
+  artifactExportDir,
+  artifactExportDirGet,
+  artifactExportDirSet,
+  artifactList,
+  artifactRootGet,
+  artifactRootSet,
   configGet,
   dashboardGet,
   errMessage,
@@ -37,6 +43,7 @@ import {
   sopSetEnabled,
   sopDelete,
   sopUpsert,
+  type ArtifactRow,
   type DashboardData,
   type RunDetail,
   type RunRow,
@@ -173,14 +180,6 @@ function runInRange(r: RunRow, from: string, to: string): boolean {
   const d = dayStr(r.startedAt);
   return (!from || d >= from) && (!to || d <= to);
 }
-// definition 存的是 AST（对象或 JSON 字符串），内容区只给用户看概览，不暴露技术细节。
-function sopNodeCount(def: unknown): number {
-  try {
-    const o = typeof def === "string" ? JSON.parse(def) : def;
-    return Array.isArray((o as { nodes?: unknown })?.nodes) ? (o as { nodes: unknown[] }).nodes.length : 0;
-  } catch { return 0; }
-}
-
 export default function App() {
   const [lang, setLang] = useState(currentLang());
   // 字典随语言切换：未收录的键由 tr() 回退到中文原文（不显示 key）。
@@ -235,7 +234,9 @@ export default function App() {
   const [sopPickerOpen, setSopPickerOpen] = useState(false);
   const [pickerPos, setPickerPos] = useState<{ top: number; left: number } | null>(null);
   const pickerBtnRef = useRef<HTMLButtonElement | null>(null);
+  const fullPickerBtnRef = useRef<HTMLButtonElement | null>(null);
   const [contentFull, setContentFull] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   // 全屏悬浮条位置：初始右上，按住空白处可鼠标拖动，限制在视口内。
   const [barPos, setBarPos] = useState<{ left: number; top: number } | null>(null);
   const [barDragging, setBarDragging] = useState(false);
@@ -267,9 +268,19 @@ export default function App() {
   }
   // 运行时结果面板：展开偏好存 localStorage（默认展开）；手动点选步骤后暂停自动跟随。
   const [resultPanelOpen, setResultPanelOpen] = useState(() => localStorage.getItem("abiflow.resultPanel") !== "0");
+  // 产物（2026-12-23）：artifact:ready 轻提醒 → artifact_list 拉元信息 → artifact_read 按需取内容
+  const [artifacts, setArtifacts] = useState<ArtifactRow[]>([]);
+  const [activeArtifactId, setActiveArtifactId] = useState<string | null>(null);
+  const [pinnedNotice, setPinnedNotice] = useState<string | null>(null);
+  const [rootDir, setRootDir] = useState("");
+  const [exportDir, setExportDir] = useState("");
+  const [savedPaths, setSavedPaths] = useState<string[]>([]);
+  const pinnedRef = useRef(false);
   const [selectedStepId, setSelectedStepId] = useState("");
   const [autoFollow, setAutoFollow] = useState(true);
   const [ganttDetail, setGanttDetail] = useState<RunDetail | null>(null);
+  // 逐项审阅态按 run 粘连：两项之间后端短暂无待决门时也不退回通用面板，避免「关了又开」的闪烁。
+  const [reviewRunId, setReviewRunId] = useState("");
   // 手动指定的 run（手动运行 / 点任务 / pill 下钻）；为空则展示日期范围内最新一条。
   const [targetRunId, setTargetRunId] = useState("");
   // 右上 pill 下钻："" 未展开 / all / done / failed；浮层坐标由点击的 pill 决定。
@@ -346,6 +357,12 @@ export default function App() {
 
   useEffect(() => { void refresh(); }, [refresh]);
 
+  // 产物根目录与记住的保存目录（均存本地配置，不进日志/公开仓库）
+  useEffect(() => {
+    void artifactRootGet().then(setRootDir).catch(() => {});
+    void artifactExportDirGet().then((d) => { if (d) setExportDir(d); }).catch(() => {});
+  }, []);
+
   // 授权管理边界以后端为准（首个用户 users 表空时也放行）。
   useEffect(() => {
     void canManageGrants().then(setCanManage).catch(() => setCanManage(false));
@@ -373,22 +390,26 @@ export default function App() {
   // 后端状态变更事件只当「该刷新了」的提示；真相仍以 dashboardGet / run_get 拉取为准。
   useEffect(() => {
     let alive = true;
-    const events = ["run:status", "step:update", "gate:requested", "review:result", "tool:audit"];
+    const events = ["run:status", "step:update", "gate:requested", "review:result", "tool:audit", "artifact:ready"];
     let cancels: Array<() => void> = [];
+    let refreshTimer: number | undefined;
     Promise.all(events.map((name) =>
       listen(name, (e) => {
         if (!alive) return;
-        void refresh();
+        // 同一步推进常连发多个事件，合并为一次看板统计刷新，避免审阅时反复重渲染。
+        window.clearTimeout(refreshTimer);
+        refreshTimer = window.setTimeout(() => { if (alive) void refresh(); }, 200);
         const rid = (e.payload as { runId?: string } | undefined)?.runId;
         if (rid && rid === activeRunIdRef.current) {
           void runGet(rid).then((d) => { if (alive) setGanttDetail(d); }).catch(() => {});
+          if (name === "artifact:ready") void refreshArtifacts(rid);
         }
       })
     )).then((fns) => {
       if (!alive) { fns.forEach((f) => f()); return; }
       cancels = fns;
     }).catch(() => { /* 非 Tauri 环境（如浏览器预览）无事件，忽略 */ });
-    return () => { alive = false; cancels.forEach((f) => f()); };
+    return () => { alive = false; window.clearTimeout(refreshTimer); cancels.forEach((f) => f()); };
   }, [refresh]);
 
   async function act(label: string, fn: () => Promise<unknown>) {
@@ -404,15 +425,14 @@ export default function App() {
     }
   }
 
-  // 不弹抽屉：直接切到运营看板的甘特图视图，并定位到指定 run。
+  // 不弹抽屉：直接切到运营看板的时间线视图，并定位到指定 run（不改页面滚动位置，避免跳动）。
   function focusRun(id: string) {
     setTab("board");
-    setBoardView("gantt");
+    setBoardView("timeline");
     setTargetRunId(id);
     setSopPickerOpen(false);
     setPillFilter("");
     setErr("");
-    window.setTimeout(() => document.querySelector(".app-content")?.scrollTo({ top: 0, behavior: "smooth" }), 60);
   }
 
   function openRun(run: RunRow) {
@@ -442,12 +462,79 @@ export default function App() {
     setResultPanelOpen(true);
   }, [ganttDetail]);
 
-  // 结果面板内的人工操作：执行后刷新当前 run 详情，再走 act 的全局 refresh。
-  async function panelAct(label: string, fn: () => Promise<unknown>) {
-    await act(label, async () => {
-      await fn();
-      if (activeGanttId) setGanttDetail(await runGet(activeGanttId));
+  useEffect(() => {
+    const detail = ganttDetail;
+    if (!detail) return;
+    if (detail.run.id !== reviewRunId) {
+      if (detail.gates.some((g) => g.decidedAt === null && g.reason === "review_item")) {
+        setReviewRunId(detail.run.id);
+      }
+    } else if (["done", "failed", "cancelled"].includes(detail.run.status)
+      || detail.gates.some((g) => g.decidedAt === null && g.reason !== "review_item")) {
+      setReviewRunId("");
+    }
+  }, [ganttDetail, reviewRunId]);
+  const reviewMode = resultPanelOpen && !!ganttDetail
+    && !!reviewRunId && ganttDetail.run.id === reviewRunId;
+
+  // 产物刷新：真相以 artifact_list 为准；pinned 时只提示有新结果，不抢用户正在看的旧产物。
+  async function refreshArtifacts(runId: string, autoFollowNew = true) {
+    try {
+      const rows = await artifactList(runId);
+      setArtifacts(rows);
+      if (!rows.length) { setActiveArtifactId(null); setPinnedNotice(null); return; }
+      if (pinnedRef.current) {
+        setPinnedNotice(L("有新结果 → 跳到最新"));
+      } else if (autoFollowNew) {
+        setActiveArtifactId(rows[rows.length - 1].id);
+        setPinnedNotice(null);
+      }
+    } catch { /* 非 Tauri 环境忽略 */ }
+  }
+
+  function selectArtifact(id: string | null) {
+    pinnedRef.current = id !== null; // 用户主动查看某个产物 → 保护其阅读不被新结果打断
+    setActiveArtifactId(id);
+    setPinnedNotice(null);
+  }
+
+  function jumpLatestArtifact() {
+    pinnedRef.current = false;
+    setPinnedNotice(null);
+    if (artifacts.length) setActiveArtifactId(artifacts[artifacts.length - 1].id);
+  }
+
+  async function saveArtifacts(ids: string[]) {
+    if (!ids.length) return;
+    const dir = exportDir.trim();
+    if (!dir) { setErr(L("请先在「产物与保存路径」里填写保存目录")); return; }
+    await act(L("保存到目录"), async () => {
+      const paths = await artifactExportDir(ids, dir);
+      setSavedPaths((prev) => [...paths, ...prev].slice(0, 8));
     });
+  }
+
+  // 结果面板内的人工操作：决策后并行拉 run 详情与产物列表，一次更新即放行下一项；
+  // 看板统计（dashboard_get + run_list 500）放后台刷新，不阻塞审阅节奏。
+  async function panelAct(label: string, fn: () => Promise<unknown>) {
+    setBusy(label);
+    setErr("");
+    try {
+      await fn();
+      if (activeGanttId) {
+        const [detail, rows] = await Promise.all([runGet(activeGanttId), artifactList(activeGanttId)]);
+        setGanttDetail(detail);
+        setArtifacts(rows);
+        pinnedRef.current = false;
+        setPinnedNotice(null);
+        setActiveArtifactId(rows[rows.length - 1]?.id ?? null);
+      }
+      void refresh();
+    } catch (e) {
+      setErr(errMessage(e));
+    } finally {
+      setBusy("");
+    }
   }
 
   // 手动点选步骤：选中它并暂停自动跟随；点面板的「跟随运行」可恢复。
@@ -462,6 +549,16 @@ export default function App() {
     const r = e.currentTarget.getBoundingClientRect();
     setPillPos({ top: r.bottom + 8, left: Math.max(8, Math.min(r.left, window.innerWidth - 428)) });
     setPillFilter(filter);
+  }
+
+  // SOP 选择浮层：普通头部与全屏悬浮条共用同一状态/菜单，位置跟随被点的按钮。
+  function toggleSopPicker(anchor: HTMLElement | null) {
+    if (sopPickerOpen) { setSopPickerOpen(false); return; }
+    const rect = anchor?.getBoundingClientRect();
+    setPickerPos(rect
+      ? { top: rect.bottom + 8, left: Math.max(8, Math.min(rect.left, window.innerWidth - 428)) }
+      : { top: 120, left: 300 });
+    setSopPickerOpen(true);
   }
 
   // 启动 run 后直接切到甘特图：后台线程逐步推进，事件到达会自动刷新详情，色带逐条长出。
@@ -529,9 +626,13 @@ export default function App() {
   useEffect(() => {
     activeRunIdRef.current = activeGanttId;
     setSelectedStepId("");
-    if (!activeGanttId) { setGanttDetail(null); return; }
+    pinnedRef.current = false;
+    setPinnedNotice(null);
+    setActiveArtifactId(null);
+    if (!activeGanttId) { setGanttDetail(null); setArtifacts([]); return; }
     let alive = true;
     void runGet(activeGanttId).then((d) => { if (alive) setGanttDetail(d); }).catch(() => { if (alive) setGanttDetail(null); });
+    void artifactList(activeGanttId).then((rows) => { if (alive) setArtifacts(rows); }).catch(() => {});
     return () => { alive = false; };
   }, [activeGanttId]);
 
@@ -607,8 +708,28 @@ export default function App() {
         <div className="app-topbar-right">
           <span className="app-topbar-tag">{tr("app.tagline", L("扫描·优化·运营"))}</span>
           <span className="app-topbar-tag app-topbar-tag-art">agentbi.tech</span>
+          <button
+            type="button"
+            className={`app-help-btn${helpOpen ? " on" : ""}`}
+            data-testid="app-help"
+            title={L("帮助")}
+            aria-label={L("帮助")}
+            aria-expanded={helpOpen}
+            onClick={() => setHelpOpen((v) => !v)}
+          ><CircleHelp size={16} strokeWidth={2} /></button>
         </div>
       </header>
+      {helpOpen && <div className="app-help-away" onClick={() => setHelpOpen(false)} />}
+      {helpOpen && (
+        <div className="app-help-popover" data-testid="app-help-popover">
+          <h3>{L("快速上手")}</h3>
+          <ul>
+            <li>{L("运营看板：查看运行、时间线与结果面板；人工确认在结果面板完成。")}</li>
+            <li>{L("自定义 SOP：新建、编辑流程并配置运行阶段与调度。")}</li>
+            <li>{L("连接平台：选择入口连接平台或 MCP 工具，并勾选要导入的工具。")}</li>
+          </ul>
+        </div>
+      )}
 
       <div className="app-shell">
         {/* 左侧功能区（固定宽度），底部用户占位 */}
@@ -789,6 +910,11 @@ export default function App() {
           <>
           <section className="card board-header" data-testid="board-header">
             <div className="board-header-left">
+              {activeSop && (
+                <strong className="board-sop-title" data-testid="board-sop-title" title={activeSop.name}>
+                  {activeSop.name} <span className="ver">v{activeSop.version}</span>
+                </strong>
+              )}
               <div className="board-view-switch" role="tablist" aria-label={L("看板视图")}>
                 {BOARD_VIEWS.map((v) => (
                   <button key={v.key} className={boardView === v.key ? "tab on" : "tab"} onClick={() => setBoardView(v.key)}>{L(v.label)}</button>
@@ -797,7 +923,6 @@ export default function App() {
             </div>
             <div className="board-header-right">
               <div className="board-stats" data-testid="board-stats">
-                <span className="board-stats-label">{L("运行次数（点击查看任务）")}</span>
                 <button className={`stat-pill doing${pillFilter === "all" ? " on" : ""}`}
                   onClick={(e) => openPill(e, "all")}>{L("运行")} <strong>{countRuns}</strong> {L("次")}</button>
                 <button className={`stat-pill done${pillFilter === "done" ? " on" : ""}`}
@@ -821,19 +946,16 @@ export default function App() {
                   ref={pickerBtnRef}
                   className="sop-picker-btn"
                   aria-expanded={sopPickerOpen}
-                  onClick={() => {
-                    if (sopPickerOpen) { setSopPickerOpen(false); return; }
-                    const rect = pickerBtnRef.current?.getBoundingClientRect();
-                    setPickerPos(rect
-                      ? { top: rect.bottom + 8, left: Math.max(8, Math.min(rect.left, window.innerWidth - 428)) }
-                      : { top: 120, left: 300 });
-                    setSopPickerOpen(true);
-                  }}
+                  title={activeSop ? `${activeSop.name} · v${activeSop.version}` : L("选择 SOP")}
+                  onClick={() => toggleSopPicker(pickerBtnRef.current)}
                 >
-                  {activeSop ? `${activeSop.name} · v${activeSop.version}` : L("选择 SOP")}<ChevronDown size={14} />
+                  <span className="sop-picker-label">{activeSop ? `${activeSop.name} · v${activeSop.version}` : L("选择 SOP")}</span><ChevronDown size={14} />
                 </button>
-                {sopPickerOpen && <div className="sop-picker-away" onClick={() => setSopPickerOpen(false)} />}
-                {sopPickerOpen && <div className="sop-picker-menu" data-sop-menu="1" style={{ top: pickerPos?.top, left: pickerPos?.left }}>
+              </div>
+            </div>
+          </section>
+          {sopPickerOpen && <div className="sop-picker-away" onClick={() => setSopPickerOpen(false)} />}
+          {sopPickerOpen && <div className="sop-picker-menu" data-sop-menu="1" style={{ top: pickerPos?.top, left: pickerPos?.left }}>
                   <div className="sop-picker-filters">
                     <label>{L("起")} <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} /></label>
                     <label>{L("止")} <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} /></label>
@@ -891,9 +1013,6 @@ export default function App() {
                     </ul>
                   )}
                 </div>}
-              </div>
-            </div>
-          </section>
 
           {pillFilter && (
             <>
@@ -934,24 +1053,8 @@ export default function App() {
             </>
           )}
 
-          <section className="card sop-content" data-testid="sop-content">
-            {activeSop ? (
-              <>
-                <h2>{activeSop.name} <span className="ver">v{activeSop.version}</span></h2>
-                <p className="sop-definition">
-                  {sopNodeCount(activeSop.definition)} {L("个节点")} · {L("风险")} {activeSop.risk} · {L("归属")} {activeSop.ownerPolicy}
-                </p>
-                <div className="row sub-row">
-                  <span>{L("统计范围：")}{dateFrom || L("不限")} ~ {dateTo || L("不限")} · {activeSop.name}</span>
-                </div>
-              </>
-            ) : (
-              <p className="empty">{L("该日期范围内暂无可展示的 SOP，试试放宽日期或从右上角选择。")}</p>
-            )}
-          </section>
-
-          {/* 看板主体 + 结果面板共占下方区域；头部视图切换与 SOP 信息保持通栏。 */}
-          <div className={`board-body${resultPanelOpen ? " with-result" : ""}`}>
+          {/* 看板主体 + 结果面板共占下方区域；SOP 标题与视图切换均在头部卡片最左侧。 */}
+          <div className={`board-body${resultPanelOpen ? " with-result" : ""}${reviewMode ? " review-active" : ""}`}>
             <div className="board-body-main">
           {boardView === "board" && (
             <BoardPanel runs={scopedRuns} onOpen={openRun} activeStatus={ganttDetail?.run.status ?? null} />
@@ -1028,12 +1131,29 @@ export default function App() {
                 acceptance={ganttDetail?.acceptance ?? []}
                 gates={ganttDetail?.gates ?? []}
                 detail={ganttDetail?.run.id === activeGanttId ? ganttDetail : null}
+                reviewMode={reviewMode}
                 busy={busy}
                 arbNote={arbNote}
                 onArbNote={setArbNote}
                 onAct={panelAct}
                 pathTarget={pathTarget}
                 onPathTarget={setPathTarget}
+                artifacts={artifacts}
+                activeArtifactId={activeArtifactId}
+                onSelectArtifact={selectArtifact}
+                pinnedNotice={pinnedNotice}
+                onJumpLatest={jumpLatestArtifact}
+                exportDir={exportDir}
+                onExportDirChange={(v) => {
+                  setExportDir(v);
+                  void artifactExportDirSet(v).catch(() => {});
+                }}
+                onSaveArtifacts={(ids) => void saveArtifacts(ids)}
+                savedPaths={savedPaths}
+                rootDir={rootDir}
+                onRootDirChange={(v) => {
+                  void artifactRootSet(v).then(setRootDir).catch((e) => setErr(errMessage(e)));
+                }}
               />
             )}
           </div>
@@ -1180,6 +1300,18 @@ export default function App() {
           )}
           {tab === "board" && (
             <button className={`result-panel-toggle${resultPanelOpen ? " on" : ""}`} onClick={toggleResultPanel}>{L("结果面板")}</button>
+          )}
+          {tab === "board" && (
+            <button
+              ref={fullPickerBtnRef}
+              className="sop-picker-btn fullscreen-sop-picker"
+              data-testid="fullscreen-sop-picker"
+              aria-expanded={sopPickerOpen}
+              title={activeSop ? `${activeSop.name} · v${activeSop.version}` : L("选择 SOP")}
+              onClick={() => toggleSopPicker(fullPickerBtnRef.current)}
+            >
+              <span className="sop-picker-label">{activeSop?.name ?? L("选择 SOP")}</span><ChevronDown size={14} />
+            </button>
           )}
           <button className="fullscreen-toggle" onClick={() => setContentFull(false)}>{L("退出全屏")}</button>
         </div>

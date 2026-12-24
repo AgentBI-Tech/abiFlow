@@ -134,6 +134,13 @@ pub fn run() {
             commands::execution::preset_connect,
             commands::rest_bridge::m2_import,
             commands::rest_bridge::m2_import_preset,
+            commands::artifacts::artifact_list,
+            commands::artifacts::artifact_read,
+            commands::artifacts::artifact_export_dir_cmd,
+            commands::artifacts::artifact_root_get,
+            commands::artifacts::artifact_root_set,
+            commands::artifacts::artifact_export_dir_get,
+            commands::artifacts::artifact_export_dir_set,
             commands::execution::sop_set_enabled,
             commands::execution::schedule_set,
             commands::execution::run_start,
@@ -200,7 +207,7 @@ mod tests {
     #[test]
     fn smoke_schema_ready() {
         let conn = infra::db::open_in_memory().expect("建表应成功");
-        assert_eq!(infra::db::user_table_count(&conn).expect("统计"), 16); // v7 users（14→15）+ v8 event_inbox（15→16）
+        assert_eq!(infra::db::user_table_count(&conn).expect("统计"), 18); // v7 users + v8 event_inbox + v12 artifacts + v13 review_state
         // v0.5：放权演示 SOP 可安装，n1 为 human-owned（可放权对象）。
         let id = domain::examples::install_delegation_demo(&conn).expect("安装演示 SOP");
         assert_eq!(id, "sop-delegation-demo");

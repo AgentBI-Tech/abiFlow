@@ -12,12 +12,12 @@ type AstDef = { version?: number; nodes: AstNode[]; edges: AstEdge[] };
 
 const TYPE_LABEL: Record<string, string> = {
   start: "开始", agent_step: "Agent 步骤", mcp_tool: "工具调用",
-  human_gate: "人工门", condition: "条件分支", acceptance: "验收门", end: "结束",
+  human_gate: "人工门", condition: "条件分支", acceptance: "验收门", review_loop: "审阅循环", end: "结束",
 };
 const typeLabel = (t: string) => L(TYPE_LABEL[t] ?? t);
 
 const LANES = [
-  { key: "human", label: "运营者", en: "HUMAN", cls: "human", types: ["human_gate", "acceptance"] },
+  { key: "human", label: "运营者", en: "HUMAN", cls: "human", types: ["human_gate", "acceptance", "review_loop"] },
   { key: "agent", label: "AI Agent", en: "REASONING", cls: "agent", types: ["agent_step"] },
   { key: "tool", label: "工具与调度", en: "MCP · SCHEDULER", cls: "tool", types: ["start", "mcp_tool", "condition", "end"] },
   { key: "ext", label: "外部系统", en: "EXTERNAL", cls: "ext", types: [] },
@@ -44,6 +44,7 @@ function nodeDetail(n: AstNode): string {
     case "human_gate": return typeof c.reason === "string" ? c.reason : L("请人工确认");
     case "condition": return typeof c.expr === "string" ? c.expr : L("未设条件");
     case "acceptance": return `${Array.isArray(c.criteria) ? c.criteria.length : 0} ${L("条判定标准")}`;
+    case "review_loop": return L("逐项审阅");
     default: return "";
   }
 }

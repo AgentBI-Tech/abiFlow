@@ -345,9 +345,15 @@ mod tests {
             let mut args = vec![fixture("fake_mcp_http.py").to_string_lossy().to_string(), "--port".into(), port.to_string()];
             if sse { args.push("--sse".into()); }
             let mut child = std::process::Command::new("python3").args(&args).spawn().unwrap();
-            std::thread::sleep(Duration::from_millis(400)); // 等 server 起来
-
+            // 轮询端口就绪而非固定 sleep，避免并行编译时假 server 未及时监听。
             let url = format!("http://127.0.0.1:{}", port);
+            let mut ready = false;
+            for _ in 0..50 {
+                if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() { ready = true; break; }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            assert!(ready, "fake http server 应在 5s 内就绪");
+
             let mut client = McpClient::new(HttpTransport::new(&url));
             client.initialize().unwrap();
             let tools = client.list_tools().unwrap();

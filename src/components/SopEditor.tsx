@@ -21,7 +21,7 @@ import {
   type NodeTypes,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { Pencil, Save, Trash2, Play, Bot, Wrench, UserCheck, ShieldCheck, GitBranch, Square } from "lucide-react";
+import { Pencil, Save, Trash2, Play, Bot, Wrench, UserCheck, ShieldCheck, GitBranch, Square, ListChecks } from "lucide-react";
 
 import { sopGet, sopUpsert, type SopRow, type SopVersionInfo } from "../lib/ipc";
 import ComboSelect, { type ComboOption } from "./ComboSelect";
@@ -32,13 +32,13 @@ type AstDef = { version?: number; nodes: AstNode[]; edges: AstEdge[] };
 
 const TYPE_LABEL: Record<string, string> = {
   start: "开始", agent_step: "Agent 步骤", mcp_tool: "工具调用",
-  human_gate: "人工门", condition: "条件分支", acceptance: "验收门", end: "结束",
+  human_gate: "人工门", condition: "条件分支", acceptance: "验收门", review_loop: "审阅循环", end: "结束",
 };
 // 节点工具箱分组（左侧栏）：按用途归类，便于理解各节点角色。
 const NODE_GROUPS: { label: string; color: string; types: { type: string; icon: typeof Play }[] }[] = [
   { label: "流程", color: "#0284c7", types: [{ type: "start", icon: Play }, { type: "end", icon: Square }] },
   { label: "执行", color: "#7c3aed", types: [{ type: "agent_step", icon: Bot }, { type: "mcp_tool", icon: Wrench }] },
-  { label: "人工", color: "#d97706", types: [{ type: "human_gate", icon: UserCheck }, { type: "acceptance", icon: ShieldCheck }] },
+  { label: "人工", color: "#d97706", types: [{ type: "human_gate", icon: UserCheck }, { type: "acceptance", icon: ShieldCheck }, { type: "review_loop", icon: ListChecks }] },
   { label: "逻辑", color: "#0d9488", types: [{ type: "condition", icon: GitBranch }] },
 ];
 const typeLabel = (t: string) => L(TYPE_LABEL[t] ?? t);
@@ -49,7 +49,7 @@ const OWNER_OPTIONS: ComboOption[] = Object.entries(OWNER_LABEL).map(([value, la
 const NODE_OWNER_OPTIONS: ComboOption[] = [{ value: "agent", label: "agent", translate: false }, { value: "human", label: "human", translate: false }];
 const TYPE_COLOR: Record<string, string> = {
   start: "#0284c7", agent_step: "#7c3aed", mcp_tool: "#2563eb",
-  human_gate: "#d97706", condition: "#0d9488", acceptance: "#059669", end: "#475569",
+  human_gate: "#d97706", condition: "#0d9488", acceptance: "#059669", review_loop: "#b45309", end: "#475569",
 };
 const NODE_W = 176;
 const NODE_H = 58;
@@ -66,6 +66,7 @@ function nodeDetail(n: AstNode): string {
     case "human_gate": return typeof c.reason === "string" ? c.reason : L("请人工确认");
     case "condition": return typeof c.expr === "string" ? c.expr : L("未设条件");
     case "acceptance": return `${Array.isArray(c.criteria) ? c.criteria.length : 0} ${L("条判定")}`;
+    case "review_loop": return L("逐项审阅");
     default: return "";
   }
 }
@@ -261,7 +262,8 @@ export default function SopEditor({ sop, lang, onSaved }: { sop: SopRow; lang: "
       type === "agent_step" ? { goal: "", owner: "agent" } :
       type === "human_gate" ? { reason: "", prompt: "" } :
       type === "condition" ? { expr: "true" } :
-      type === "acceptance" ? { criteria: acceptanceCriteria } : {};
+      type === "acceptance" ? { criteria: acceptanceCriteria } :
+      type === "review_loop" ? { dir: "", patterns: "", prompt: "", max_items: 500 } : {};
     setNodes((ns) => [
       ...ns,
       {
@@ -463,6 +465,18 @@ function NodeConfigEditor({ node, onPatch }: { node: Node; onPatch: (p: Record<s
             onChange={(v) => onPatch({ owner: v })} triggerClassName="combo-trigger form" menuWidth={140} /></label></div>;
     case "human_gate":
       return <div className="stack">{str("reason", L("原因标识"))}{str("prompt", L("给人工看的提示"))}</div>;
+    case "review_loop":
+      return <div className="stack">
+        {str("dir", L("本机目录（最简单：填目录即可逐项审阅）"), "/home/jc/Pictures")}
+        {str("patterns", L("扩展名过滤（可选，逗号分隔，留空=已知类型）"), "png,jpg,md")}
+        {str("prompt", L("给人工看的提示"))}
+        <label className="stack">{L("最多审阅项数（1..10000）")}
+          <input type="number" min={1} max={10000} value={Number(cfg.max_items ?? 500)}
+            onChange={(e) => onPatch({ max_items: Number(e.target.value) })} /></label>
+        <p className="sub-row">{L("一项一文件、按文件名排序；也可留空 dir，改由上游输出的 review_items 提供（source / items_path）；可用 when=terminated 出边做优雅收尾。")}</p>
+        {str("source", L("上游输出节点（仅不用 dir 时）"), "input")}
+        {str("items_path", L("审阅项数组字段（仅不用 dir 时）"), "review_items")}
+      </div>;
     case "condition":
       return <div className="stack">{str("expr", L("条件表达式（steps.真实节点id.字段 运算符 值，如 steps.n51abc.status == done）"), "true")}
         <p className="sub-row">{L("condition 需至少一条带 when 的出边（在线连线上填 when）。节点 id 在画布选中节点时右上角可见，不要用 n1 这种占位。")}</p></div>;

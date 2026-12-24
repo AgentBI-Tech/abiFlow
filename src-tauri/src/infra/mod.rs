@@ -1,4 +1,5 @@
 pub mod app_config;
+pub mod artifacts;
 pub mod db;
 pub mod presets;
 pub mod events;

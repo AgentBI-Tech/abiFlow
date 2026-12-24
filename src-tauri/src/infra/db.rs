@@ -11,7 +11,10 @@ const MIGRATION_V8: &str = include_str!("../../migrations/008_event_inbox.sql");
 const MIGRATION_V9: &str = include_str!("../../migrations/009_tool_description.sql");
 const MIGRATION_V10: &str = include_str!("../../migrations/010_sop_description.sql");
 const MIGRATION_V11: &str = include_str!("../../migrations/011_schedule_mode.sql");
-const SCHEMA_VERSION: i64 = 11;
+const MIGRATION_V12: &str = include_str!("../../migrations/012_artifacts.sql");
+const MIGRATION_V13: &str = include_str!("../../migrations/013_review_loop.sql");
+const MIGRATION_V14: &str = include_str!("../../migrations/014_review_source.sql");
+const SCHEMA_VERSION: i64 = 14;
 
 /// v2 要新增的列（table, column, ALTER 语句）。逐列按存在性执行，保证幂等。
 const V2_COLUMNS: &[(&str, &str, &str)] = &[
@@ -173,6 +176,39 @@ fn migrate(conn: &Connection) -> AppResult<()> {
         [],
     )
     .map_err(|e| AppError::Db(e.to_string()))?;
+    // v12: artifacts 表（全 IF NOT EXISTS，可直接重放）。
+    conn.execute_batch(MIGRATION_V12)
+        .map_err(|e| AppError::Db(format!("迁移 v12 失败：{}", e)))?;
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_meta(version, applied_at) VALUES (12, CAST(strftime('%s','now') AS INTEGER))",
+        [],
+    )
+    .map_err(|e| AppError::Db(e.to_string()))?;
+    // v13: human_gates.iteration（逐项人工门实例）+ review_state 表。
+    if !column_exists(conn, "human_gates", "iteration")? {
+        conn.execute(
+            "ALTER TABLE human_gates ADD COLUMN iteration INTEGER NOT NULL DEFAULT 0",
+            [],
+        )
+        .map_err(|e| AppError::Db(format!("迁移 v13 失败（iteration）：{}", e)))?;
+    }
+    conn.execute_batch(MIGRATION_V13)
+        .map_err(|e| AppError::Db(format!("迁移 v13 失败：{}", e)))?;
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_meta(version, applied_at) VALUES (13, CAST(strftime('%s','now') AS INTEGER))",
+        [],
+    )
+    .map_err(|e| AppError::Db(e.to_string()))?;
+    // v14: artifacts.source_path（审阅源文件只读引用，不复制）。
+    if !column_exists(conn, "artifacts", "source_path")? {
+        conn.execute_batch(MIGRATION_V14)
+            .map_err(|e| AppError::Db(format!("迁移 v14 失败：{}", e)))?;
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_meta(version, applied_at) VALUES (14, CAST(strftime('%s','now') AS INTEGER))",
+        [],
+    )
+    .map_err(|e| AppError::Db(e.to_string()))?;
     let v: i64 = conn
         .query_row("SELECT MAX(version) FROM schema_meta", [], |r| r.get(0))
         .map_err(|e| AppError::Db(e.to_string()))?;
@@ -215,8 +251,8 @@ mod tests {
     fn migration_creates_all_tables() {
         let conn = open_in_memory().expect("内存库迁移应成功");
         let n = user_table_count(&conn).expect("统计应成功");
-        // 16 张业务表（含 schema_meta + v7 users + v8 event_inbox）
-        assert_eq!(n, 16, "应建 16 张表，实得 {}", n);
+        // 18 张业务表（含 schema_meta + v7 users + v8 event_inbox + v12 artifacts + v13 review_state）
+        assert_eq!(n, 18, "应建 18 张表，实得 {}", n);
     }
 
     #[test]
@@ -233,8 +269,9 @@ mod tests {
         conn.execute_batch(MIGRATION_V4).expect("重放迁移 v4 应成功");
         conn.execute_batch(MIGRATION_V7).expect("重放迁移 v7 应成功");
         conn.execute_batch(MIGRATION_V8).expect("重放迁移 v8 应成功");
+        conn.execute_batch(MIGRATION_V13).expect("重放迁移 v13 应成功");
         let n = user_table_count(&conn).expect("统计应成功");
-        assert_eq!(n, 16);
+        assert_eq!(n, 18);
     }
 
     #[test]
@@ -262,7 +299,7 @@ mod tests {
         assert!(!nested.parent().unwrap().exists(), "父目录起初不应存在");
         let conn = open(&nested).expect("open 应创建父目录并建表");
         assert!(nested.exists(), "db 文件应生成");
-        assert_eq!(user_table_count(&conn).expect("统计"), 16);
+        assert_eq!(user_table_count(&conn).expect("统计"), 18);
     }
 
     /// v5：schedules.cron_expr 列存在（NULL = interval 模式）。

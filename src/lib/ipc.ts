@@ -568,6 +568,48 @@ export function userResetPassword(userId: string, newPassword: string): Promise<
   return invoke("user_reset_password", { userId, newPassword });
 }
 
+// ---- 产物（报表 / 图片 / 数据）2026-12-23 ----
+export type ArtifactRow = {
+  id: string;
+  runId: string;
+  stepId: string;
+  kind: string;
+  mime: string;
+  title: string;
+  relPath: string;
+  sourcePath: string | null;
+  absPath: string;
+  sizeBytes: number;
+  summary: string | null;
+  createdAt: number;
+};
+export type ArtifactContent = {
+  row: ArtifactRow;
+  text: string | null;
+  base64: string | null;
+};
+export function artifactList(runId?: string, stepId?: string): Promise<ArtifactRow[]> {
+  return invoke("artifact_list", { params: { runId: runId || null, stepId: stepId || null } });
+}
+export function artifactRead(id: string, wantBase64 = true): Promise<ArtifactContent> {
+  return invoke("artifact_read", { params: { id, wantBase64 } });
+}
+export function artifactExportDir(ids: string[], dir: string): Promise<string[]> {
+  return invoke("artifact_export_dir_cmd", { params: { ids, dir } });
+}
+export function artifactRootGet(): Promise<string> {
+  return invoke("artifact_root_get");
+}
+export function artifactRootSet(path: string): Promise<string> {
+  return invoke("artifact_root_set", { params: { path } });
+}
+export function artifactExportDirGet(): Promise<string | null> {
+  return invoke("artifact_export_dir_get");
+}
+export function artifactExportDirSet(path: string): Promise<string> {
+  return invoke("artifact_export_dir_set", { params: { path } });
+}
+
 export function errMessage(e: unknown): string {
   if (typeof e === "object" && e !== null && "message" in e) {
     const err = e as AppError;

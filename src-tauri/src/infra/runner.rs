@@ -14,7 +14,7 @@ use std::thread;
 use crate::domain::executor;
 use crate::domain::keystore::KeyStore;
 use crate::domain::llm::LlmProvider;
-use crate::infra::db;
+use crate::infra::{db, store};
 use crate::infra::tool_engine::ToolEngine;
 
 fn spawn(
@@ -44,6 +44,10 @@ pub fn spawn_run(
     spawn(db_path, ks, llm, move |conn, engine, llm| {
         if let Err(e) = executor::advance(conn, &run_id, &engine, llm.as_ref()) {
             eprintln!("[runner] run {} 后台推进失败：{}", run_id, e);
+            // 推进失败不能让 run 永远停在 running（界面看不到原因）：落 note + 终态 failed。
+            let msg = format!("推进失败：{}", e);
+            let _ = store::append_run_note(conn, &run_id, &msg);
+            let _ = store::update_run_status(conn, &run_id, "failed", Some("fail"), Some(&msg));
         }
     });
 }

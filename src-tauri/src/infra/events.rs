@@ -33,6 +33,7 @@ pub const STEP_UPDATE: &str = "step:update";
 pub const GATE_REQUESTED: &str = "gate:requested";
 pub const REVIEW_RESULT: &str = "review:result";
 pub const TOOL_AUDIT: &str = "tool:audit";
+pub const ARTIFACT_READY: &str = "artifact:ready";
 
 // ---- payload 结构 ----
 #[allow(non_snake_case)]
@@ -67,6 +68,16 @@ pub struct ToolAudit {
     pub runId: String,
     pub stepId: String,
     pub tool: Option<String>,
+}
+/// 产物一落盘就发轻提醒，长步骤中途出图也能立刻通知前端；内容仍走 artifact_read 按需拉取。
+#[allow(non_snake_case)]
+#[derive(Debug, Clone, Serialize)]
+pub struct ArtifactReady {
+    pub runId: String,
+    pub stepId: String,
+    pub artifactId: String,
+    pub kind: String,
+    pub title: String,
 }
 
 #[cfg(test)]

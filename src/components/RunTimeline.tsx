@@ -7,15 +7,20 @@ import { stepBrief } from "./StepResultPanel";
 // 点击节点走既有 onSelectStep → 结果面板展示该节点输出与人工操作。
 
 const KIND: Record<string, string> = {
-  agent_step: "agent", mcp_tool: "tool", human_gate: "human",
-  acceptance: "acceptance", condition: "other", start: "other", end: "other",
+  agent_step: "agent", mcp_tool: "tool", human_gate: "human", review_loop: "review",
+  acceptance: "acceptance", condition: "condition", start: "start", end: "end",
 };
 const KIND_LABEL: Record<string, string> = {
-  agent: "Agent", tool: "工具", human: "人工", acceptance: "验收", other: "其它",
+  agent: "Agent", tool: "工具", human: "人工", review: "人工",
+  acceptance: "验收", condition: "条件", start: "开始", end: "结束", other: "其它",
 };
 const KIND_COLOR: Record<string, string> = {
-  agent: "#7c3aed", tool: "#2563eb", human: "#d97706",
-  acceptance: "#059669", other: "#8e8e93",
+  agent: "#7c3aed", tool: "#2563eb", human: "#d97706", review: "#b45309",
+  acceptance: "#059669", condition: "#0891b2", start: "#64748b", end: "#64748b", other: "#8e8e93",
+};
+const NODE_TYPE_LABEL: Record<string, string> = {
+  agent_step: "Agent 步骤", mcp_tool: "工具调用", human_gate: "人工门", review_loop: "审阅循环",
+  acceptance: "验收", condition: "条件", start: "开始", end: "结束",
 };
 
 function duration(a: number | null, b: number | null): string {
@@ -64,9 +69,9 @@ export default function RunTimeline({
                     <span className="tl-id">#{s.seq}</span>
                     <span className="tl-status">{s.status}</span>
                   </span>
-                  <strong className="tl-card-title">{s.nodeId ?? s.nodeType}</strong>
+                  <strong className="tl-card-title">{L(NODE_TYPE_LABEL[s.nodeType] ?? s.nodeType)}</strong>
                   <span className="tl-card-meta">
-                    {formatTime(s.startedAt, true)} · {L("耗时")} {duration(s.startedAt, s.finishedAt)}
+                    {s.nodeId ? `${s.nodeId} · ` : ""}{formatTime(s.startedAt, true)} · {L("耗时")} {duration(s.startedAt, s.finishedAt)}
                     {s.owner ? ` · ${s.owner}` : ""}
                     {s.toolRef ? ` · ${s.toolRef}` : ""}
                   </span>
