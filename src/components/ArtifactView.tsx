@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { convertFileSrc, isTauri } from "@tauri-apps/api/core";
 import { L } from "../lib/i18n";
 import type { ArtifactContent } from "../lib/ipc";
+import JsonView from "./JsonView";
 
 // 产物视图：Markdown（默认）/ HTML（消毒） / 图片 / CSV / JSON。
 // 文本走 React 转义；HTML 仅渲染本地工具报表，先剥离 script/iframe/事件属性再显示。
@@ -79,21 +80,7 @@ function MarkdownView({ text }: { text: string }) {
 
 function TableView({ text, mime }: { text: string; mime: string }) {
   if (mime.includes("json")) {
-    try {
-      const v = JSON.parse(text);
-      const rows = Array.isArray(v) ? v : [v];
-      const keys = [...new Set(rows.flatMap((r) => r && typeof r === "object" ? Object.keys(r) : ["value"]))];
-      return (
-        <table className="art-table">
-          <thead><tr>{keys.map((k) => <th key={k}>{k}</th>)}</tr></thead>
-          <tbody>{rows.slice(0, 100).map((r, i) => (
-            <tr key={i}>{keys.map((k) => (
-              <td key={k}>{r && typeof r === "object" ? String(r[k] ?? "") : String(r)}</td>
-            ))}</tr>
-          ))}</tbody>
-        </table>
-      );
-    } catch { /* 非标准 JSON 退化成原文 */ }
+    return <JsonView text={text} />;
   }
   const lines = text.replace(/\r\n/g, "\n").split("\n").filter((l) => l.trim()).slice(0, 101);
   const cells = (s: string) => s.split(",").map((c) => c.trim());

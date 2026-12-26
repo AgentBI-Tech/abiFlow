@@ -15,5 +15,6 @@ pub mod llm;
 pub mod mcp;
 pub mod reviewer;
 pub mod scheduler;
+pub mod shell_exec;
 pub mod sop;
 pub mod user;

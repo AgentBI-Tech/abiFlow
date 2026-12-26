@@ -99,24 +99,83 @@ fn patterns_match(path: &Path, patterns: &[String]) -> bool {
     patterns.iter().any(|p| p == &ext)
 }
 
+/// run.note 中标记「审阅文件未生成」的前缀；前端据此渲染带图标的缺失清单卡片。
+pub const REVIEW_MISSING_MARK: &str = "审阅文件未生成：";
+
+/// 节点级对接 review_loop：按 mcp_tool.config["review_handoff"] 生成顶层 review_items。
+/// mode=auto（默认）保留 shell_exec::call 从 stdout 自动提升的行为；
+/// mode=paths 用节点配置的精确路径清单，相对路径按 args.cwd 解析。
+/// 清单中的所有路径都按原顺序成为审阅项；不存在的文件标 missing=true，
+/// 由 review_item_raw 渲染「无此文件」提示，不报错、不阻断后续项。
+fn node_review_items(node: &crate::domain::sop::SopNode, args: &Value, out: &mut Value) -> AppResult<()> {
+    let handoff = match node.config.get("review_handoff") {
+        Some(v) => v,
+        None => return Ok(()),
+    };
+    if handoff.get("mode").and_then(|v| v.as_str()).unwrap_or("auto") != "paths" {
+        return Ok(());
+    }
+    let raw_paths: Vec<String> = handoff.get("paths").and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str())
+            .map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect())
+        .unwrap_or_default();
+    if raw_paths.is_empty() {
+        return Err(AppError::InvalidInput(format!("{}节点未配置任何审阅路径", REVIEW_MISSING_MARK)));
+    }
+    let max_items = handoff.get("max_items").and_then(|v| v.as_i64()).unwrap_or(500).max(1) as usize;
+    if raw_paths.len() > max_items {
+        return Err(AppError::InvalidInput(format!("review_handoff 路径数超过上限 {} 项", max_items)));
+    }
+    let cwd = args.get("cwd").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+    let mut items: Vec<Value> = Vec::new();
+    for raw in &raw_paths {
+        let p = Path::new(raw);
+        let full = if p.is_absolute() || cwd.is_none() { p.to_path_buf() } else { Path::new(cwd.unwrap()).join(p) };
+        let title = full.file_name().and_then(|s| s.to_str()).unwrap_or(raw).to_string();
+        let reason = if !full.is_file() {
+            Some("无此文件")
+        } else if review_file_type(&full).is_none() {
+            Some("不支持的审阅文件类型")
+        } else {
+            None
+        };
+        let mut item = json!({ "path": full.to_string_lossy(), "title": title });
+        if let Some(reason) = reason {
+            item["missing"] = json!(true);
+            item["reason"] = json!(reason);
+        }
+        items.push(item);
+    }
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert("review_items".into(), json!(items));
+    }
+    Ok(())
+}
+
 /// 展开 review_items：path → 单文件一项；dir → 目录内已知扩展名文件按文件名排序展开（不递归）。
 /// 只允许只读本机路径，不写回原文件；超过 max_items 报错。
-fn expand_review_items(input: &Value, max_items: usize, patterns: &[String]) -> AppResult<Vec<Value>> {
+fn expand_review_items(input: &Value, max_items: usize, patterns: &[String], min_mtime: Option<i64>) -> AppResult<Vec<Value>> {
     let arr = input.as_array()
         .ok_or_else(|| AppError::InvalidInput("review_items 须为数组".into()))?;
     let mut out: Vec<Value> = Vec::new();
     for entry in arr {
         if let Some(p) = entry.get("path").and_then(|v| v.as_str()) {
             let path = Path::new(p);
-            if !path.is_file() {
-                return Err(AppError::InvalidInput(format!("审阅文件不存在或不是文件：{}", p)));
+            let title = entry.get("title").and_then(|v| v.as_str())
+                .map(String::from)
+                .unwrap_or_else(|| path.file_name().and_then(|s| s.to_str()).unwrap_or(p).to_string());
+            // 缺失项保留为审阅项，按「无此文件」展示；不报错也不中断后续项。
+            if entry.get("missing").and_then(|v| v.as_bool()).unwrap_or(false) || !path.is_file() {
+                let reason = entry.get("reason").and_then(|v| v.as_str()).unwrap_or("无此文件");
+                out.push(json!({ "path": p, "title": title, "missing": true, "reason": reason }));
+                if out.len() > max_items {
+                    return Err(AppError::InvalidInput(format!("review_items 超过上限 {} 项", max_items)));
+                }
+                continue;
             }
             if review_file_type(path).is_none() || !patterns_match(path, patterns) {
                 return Err(AppError::InvalidInput(format!("不支持的审阅文件类型：{}", p)));
             }
-            let title = entry.get("title").and_then(|v| v.as_str())
-                .map(String::from)
-                .unwrap_or_else(|| path.file_name().and_then(|s| s.to_str()).unwrap_or(p).to_string());
             out.push(json!({ "path": path.to_string_lossy(), "title": title }));
             if out.len() > max_items {
                 return Err(AppError::InvalidInput(format!("review_items 超过上限 {} 项", max_items)));
@@ -132,6 +191,14 @@ fn expand_review_items(input: &Value, max_items: usize, patterns: &[String]) -> 
                 let p = e.path();
                 if !p.is_file() { continue; }
                 if review_file_type(&p).is_none() || !patterns_match(&p, patterns) { continue; }
+                // newer_than_run：只取本次 run 开始后写入的文件，避免误看上次遗留产物。
+                if let Some(since) = min_mtime {
+                    let ok = std::fs::metadata(&p).ok()
+                        .and_then(|m| m.modified().ok())
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .is_some_and(|d| d.as_secs() as i64 >= since);
+                    if !ok { continue; }
+                }
                 let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
                 files.push((name, p.to_string_lossy().into_owned()));
             }
@@ -150,9 +217,15 @@ fn expand_review_items(input: &Value, max_items: usize, patterns: &[String]) -> 
 }
 
 /// 把单个审阅文件映射成产物契约：直接引用原路径（source_path），不复制、不 base64 往返；
-/// 仅 .eml 需解析成 Markdown 报告才读文件内容。
-fn review_item_raw(path: &str, title: &str) -> AppResult<Value> {
+/// 仅 .eml 需解析成 Markdown 报告才读文件内容。缺失项生成「无此文件」文本产物。
+fn review_item_raw(path: &str, title: &str, missing: bool) -> AppResult<Value> {
     let p = Path::new(path);
+    if missing || !p.is_file() {
+        let md = format!("# 无此文件\n\n{}\n\n路径：`{}`\n", title, path);
+        return Ok(json!({ "summary": format!("无此文件：{}", title), "artifacts": [
+            { "kind": "report", "mime": "text/markdown", "title": title, "text": md }
+        ] }));
+    }
     let (kind, mime, is_eml) = review_file_type(p)
         .ok_or_else(|| AppError::InvalidInput(format!("不支持的审阅文件类型：{}", path)))?;
     if is_eml {
@@ -224,7 +297,7 @@ fn owner_review_gate(
     if owner != "human" {
         return Ok(None);
     }
-    match store::gate_state_for_step(conn, step_id, 0)? {
+    match store::gate_state_for_step(conn, run_id, step_id, 0)? {
         GateState::None => {
             store::insert_gate(
                 conn,
@@ -421,6 +494,7 @@ pub fn advance(conn: &Connection, run_id: &str, tools: &dyn ToolRunner, llm: &dy
                 let step_id = store::step_id_for_node(conn, run_id, &current)?
                     .ok_or_else(|| AppError::InvalidInput("缺 tool step 行".into()))?;
 
+                let args = node.config.get("args").cloned().unwrap_or_else(|| json!({}));
                 // v0.3：统一走 gateway 授权（Allow/Deny/NeedGate）；不变量 2/3 在此集中判定。
                 let spec = store::tool_spec(conn, tool)?;
                 // v0.5：human-owned 且非资金/不可逆工具 → 执行前先过 owner 确认门。
@@ -471,16 +545,23 @@ pub fn advance(conn: &Connection, run_id: &str, tools: &dyn ToolRunner, llm: &dy
                 }
                 // irreversible/high/requiresApproval → NeedGate，且必须先有人工批准（不变量 2/3）。
                 if decision == Decision::NeedGate
-                    && store::gate_state_for_step(conn, &step_id, 0)? != GateState::Approved
+                    && store::gate_state_for_step(conn, run_id, &step_id, 0)? != GateState::Approved
                 {
-                    if store::gate_state_for_step(conn, &step_id, 0)? == GateState::None {
+                    if store::gate_state_for_step(conn, run_id, &step_id, 0)? == GateState::None {
                         let reason = if spec.irreversible { "irreversible" } else { "high_risk" };
+                        let mut prompt = format!("工具 {} 需人工批准后才能调用", tool);
+                        // shell-exec 只弹这一道批准门，把命令/工作目录/超时/上限并入提示。
+                        if tool == crate::domain::shell_exec::EXEC_TOOL_ID {
+                            if let Ok(detail) = crate::domain::shell_exec::confirm_prompt(&args) {
+                                prompt = format!("{}\n\n{}", prompt, detail);
+                            }
+                        }
                         store::insert_gate(
                             conn,
                             run_id,
                             &step_id,
                             reason,
-                            &format!("工具 {} 需人工批准后才能调用", tool),
+                            &prompt,
                             None,
                         )?;
                         store::update_step(conn, &step_id, "wait_human", None, None)?;
@@ -497,7 +578,12 @@ pub fn advance(conn: &Connection, run_id: &str, tools: &dyn ToolRunner, llm: &dy
                     return Ok("wait_human".into());
                 }
 
-                let args = node.config.get("args").cloned().unwrap_or_else(|| json!({}));
+                // shell-exec 若已有 high_risk 门并在其提示中展示了命令，此处不再重复插门。
+                if tool == crate::domain::shell_exec::EXEC_TOOL_ID {
+                    if let Some(status) = crate::domain::shell_exec::confirm_gate(conn, run_id, &step_id, &args)? {
+                        return Ok(status);
+                    }
+                }
                 store::update_step(conn, &step_id, "running", None, None)?;
                 let scope = store::tool_config(conn, tool)?;
                 let raw = tools.run(tool, &args, &scope)?;
@@ -529,6 +615,7 @@ pub fn advance(conn: &Connection, run_id: &str, tools: &dyn ToolRunner, llm: &dy
                         }
                     }
                 }
+                node_review_items(&node, &args, &mut safe)?;
                 let out_str = serde_json::to_string(&safe).unwrap_or_else(|_| "{}".into());
                 let in_str = serde_json::to_string(&redact_value(&args)).unwrap_or_else(|_| "{}".into());
                 store::insert_log(
@@ -647,7 +734,7 @@ pub fn advance(conn: &Connection, run_id: &str, tools: &dyn ToolRunner, llm: &dy
             NodeType::HumanGate => {
                 let step_id = store::step_id_for_node(conn, run_id, &current)?
                     .ok_or_else(|| AppError::InvalidInput("缺 gate step 行".into()))?;
-                match store::gate_state_for_step(conn, &step_id, 0)? {
+                match store::gate_state_for_step(conn, run_id, &step_id, 0)? {
                     GateState::None => {
                         let reason = node.config.get("reason").and_then(|v| v.as_str()).unwrap_or("human_gate");
                         let prompt = node.config.get("prompt").and_then(|v| v.as_str()).unwrap_or("请确认是否继续");
@@ -681,7 +768,11 @@ pub fn advance(conn: &Connection, run_id: &str, tools: &dyn ToolRunner, llm: &dy
             NodeType::ReviewLoop => {
                 let step_id = store::step_id_for_node(conn, run_id, &current)?
                     .ok_or_else(|| AppError::InvalidInput("缺 review_loop step 行".into()))?;
-                let source = node.config.get("source").and_then(|v| v.as_str()).unwrap_or("input");
+                // 未显式配置 source 时取入边上游节点；缺省才退回 "input"（避免误读空输入报假错）。
+                let source = node.config.get("source").and_then(|v| v.as_str())
+                    .map(str::trim).filter(|s| !s.is_empty()).map(String::from)
+                    .unwrap_or_else(|| def.edges.iter().find(|e| e.to == current)
+                        .map(|e| e.from.clone()).unwrap_or_else(|| "input".into()));
                 let items_path = node.config.get("items_path").and_then(|v| v.as_str()).unwrap_or("review_items");
                 let default_prompt = node.config.get("prompt").and_then(|v| v.as_str()).unwrap_or("请审阅当前项");
                 let reason = node.config.get("reason").and_then(|v| v.as_str()).unwrap_or("review_item");
@@ -701,7 +792,7 @@ pub fn advance(conn: &Connection, run_id: &str, tools: &dyn ToolRunner, llm: &dy
                         {
                             json!([{"path": path}])
                         } else {
-                            let src = outputs.get(source).ok_or_else(|| {
+                            let src = outputs.get(&source).ok_or_else(|| {
                                 AppError::InvalidInput(format!("review_loop 缺本机目录 dir 或上游输出 {}", source))
                             })?;
                             let pointer = format!("/{}", items_path.replace('.', "/"));
@@ -718,7 +809,9 @@ pub fn advance(conn: &Connection, run_id: &str, tools: &dyn ToolRunner, llm: &dy
                                 .filter(|x| !x.is_empty()).collect(),
                             _ => Vec::new(),
                         };
-                        let items = expand_review_items(&list, max_items, &patterns)?;
+                        let min_mtime = node.config.get("newer_than_run").and_then(|v| v.as_bool())
+                            .unwrap_or(false).then_some(run.started_at).flatten();
+                        let items = expand_review_items(&list, max_items, &patterns, min_mtime)?;
                         if items.is_empty() {
                             return Err(AppError::InvalidInput("review_items 展开为空".into()));
                         }
@@ -731,13 +824,14 @@ pub fn advance(conn: &Connection, run_id: &str, tools: &dyn ToolRunner, llm: &dy
                 };
 
                 let iter = state.idx as i64;
-                match store::gate_state_for_step(conn, &step_id, iter)? {
+                match store::gate_state_for_step(conn, run_id, &step_id, iter)? {
                     GateState::None | GateState::Pending => {
-                        if store::gate_state_for_step(conn, &step_id, iter)? == GateState::None {
+                        if store::gate_state_for_step(conn, run_id, &step_id, iter)? == GateState::None {
                             let item = &state.items[state.idx];
                             let path = item.get("path").and_then(|v| v.as_str()).unwrap_or("");
                             let title = item.get("title").and_then(|v| v.as_str()).unwrap_or(path);
-                            let raw = review_item_raw(path, title)?;
+                            let missing = item.get("missing").and_then(|v| v.as_bool()).unwrap_or(false);
+                            let raw = review_item_raw(path, title, missing)?;
                             // 产物落盘并发 artifact:ready；DB 只留精简引用，不进 output_json。
                             let _ = artifacts::extract_and_save(conn, run_id, &step_id, &raw, true);
                             let prompt = format!("{} · 第 {}/{} 项 · {}", default_prompt, state.idx + 1, state.total, title);
@@ -908,8 +1002,18 @@ pub fn resume_after_gate(
         Err(e) => {
             // 推进失败不能只打印到后台日志：写进 run.note，并留一个可裁决的 error 门，
             // 让用户在界面上看到原因、能再批准或直接跳过，避免 run 卡在 running 死循环。
+            // 审阅相关失败（缺审阅文件 / review_loop 展开失败）用 review_error 门，
+            // 前端据此把报错直接显示在固定审阅窗口内，而不是普通的人工批准弹窗。
             let msg = format!("推进失败：{}", e);
             store::append_run_note(conn, run_id, &msg)?;
+            let is_review_error = msg.contains(REVIEW_MISSING_MARK)
+                || run.current_node.as_deref().is_some_and(|nid| {
+                    run.definition_snapshot.as_deref()
+                        .and_then(|s| serde_json::from_str::<crate::domain::sop::SopDefinition>(s).ok())
+                        .and_then(|def| def.node(nid).map(|n| n.node_type == NodeType::ReviewLoop))
+                        .unwrap_or(false)
+                });
+            let reason = if is_review_error { "review_error" } else { "error" };
             let has_pending = store::list_gates(conn, true)?
                 .iter().any(|g| g.run_id == run_id);
             if !has_pending {
@@ -918,7 +1022,7 @@ pub fn resume_after_gate(
                 if let Some(sid) = sid {
                     store::update_step(conn, &sid, "wait_human", None, None)?;
                     let payload = serde_json::json!({ "error": e.to_string() }).to_string();
-                    store::insert_gate(conn, run_id, &sid, "error", &msg, Some(&payload))?;
+                    store::insert_gate(conn, run_id, &sid, reason, &msg, Some(&payload))?;
                 }
             }
             store::update_run_status(conn, run_id, "wait_human", None, Some(&msg))?;
@@ -2256,6 +2360,41 @@ mod sop_parse_tests {
     }
 
     #[test]
+    fn resume_review_handoff_missing_file_produces_no_error_gate() {
+        let c = db::open_in_memory().unwrap();
+        let run_id = running_run(&c);
+        let def = json!({
+            "version": 1,
+            "nodes": [
+                {"id":"n0","type":"start","config":{}},
+                {"id":"n1","type":"mcp_tool","config":{"tool":"demo:check_anomalies","review_handoff":{
+                    "mode":"paths","paths":["/definitely/missing/report/01.md"]
+                }}},
+                {"id":"n2","type":"end","config":{}}
+            ],
+            "edges": [{"from":"n0","to":"n1"},{"from":"n1","to":"n2"}]
+        });
+        c.execute(
+            "UPDATE runs SET definition_snapshot=?1, current_node='n1', status='wait_human' WHERE id=?2",
+            params![def.to_string(), run_id],
+        ).unwrap();
+        let sid = store::step_id_for_node(&c, &run_id, "n1").unwrap().unwrap();
+        let gid = {
+            store::insert_gate(&c, &run_id, &sid, "pause", "暂停测试", None).unwrap();
+            store::list_gates(&c, true).unwrap()[0].id.clone()
+        };
+        store::decide_gate(&c, &gid, "approve", None).unwrap();
+
+        let s = resume_after_gate(&c, &run_id, &DemoTools, &MockProvider).unwrap();
+        assert_eq!(s, "done", "缺失文件不再阻断运行，应作为「无此文件」审阅项继续");
+        let gates = store::list_gates(&c, true).unwrap();
+        assert!(!gates.iter().any(|g| g.run_id == run_id && g.decided_at.is_none()), "不应再弹错误门");
+        let out_str: String = c.query_row("SELECT output_json FROM steps WHERE id=?1", params![sid], |r| r.get(0)).unwrap();
+        let out: Value = serde_json::from_str(&out_str).unwrap();
+        assert_eq!(out["review_items"][0]["missing"], true);
+    }
+
+    #[test]
     fn skip_acceptance_completes_run_as_pass_with_human_trace() {
         let c = db::open_in_memory().unwrap();
         install_reject_sop(&c);
@@ -2437,6 +2576,114 @@ mod review_loop_tests {
         assert_eq!(approve_pending(&c, &run_id, "approve"), "done");
 
         let bad = json!({"review_items": [{"path": "/nonexistent/abc.png"}]});
-        assert!(start_run(&c, "sop-review", "build", "manual", &bad, &DemoTools, &MockProvider).is_err());
+        let run_id = start_run(&c, "sop-review", "build", "manual", &bad, &DemoTools, &MockProvider).unwrap();
+        let st = store::get_review_state(&c, &run_id, "rv1").unwrap().unwrap();
+        assert_eq!(st.items[0]["missing"], true, "缺失路径也应成为审阅项");
+        assert_eq!(approve_pending(&c, &run_id, "approve"), "done");
+    }
+
+    #[test]
+    fn review_loop_newer_than_run_skips_stale_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old.md");
+        let new = dir.path().join("new.md");
+        std::fs::write(&old, "# old").unwrap();
+        std::fs::write(&new, "# new").unwrap();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        let past = std::time::UNIX_EPOCH + std::time::Duration::from_secs((now - 3600) as u64);
+        std::fs::File::options().write(true).open(&old).unwrap().set_modified(past).unwrap();
+
+        let input = json!([{"dir": dir.path().to_string_lossy()}]);
+        let all = expand_review_items(&input, 10, &["md".into()], None).unwrap();
+        assert_eq!(all.len(), 2);
+        let fresh = expand_review_items(&input, 10, &["md".into()], Some(now - 10)).unwrap();
+        assert_eq!(fresh.len(), 1);
+        assert!(fresh[0]["path"].as_str().unwrap().ends_with("new.md"));
+    }
+
+    #[test]
+    fn node_review_handoff_paths_resolves_cwd_and_injects_review_items() {
+        struct SilentTool;
+        impl ToolRunner for SilentTool {
+            fn run(&self, _tool: &str, _args: &Value, _scope: &Value) -> AppResult<Value> {
+                Ok(json!({"ok": true}))
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("report")).unwrap();
+        std::fs::write(dir.path().join("report/01.md"), "# 1").unwrap();
+        std::fs::write(dir.path().join("report/02.md"), "# 2").unwrap();
+        let c = db::open_in_memory().unwrap();
+        demo_install(&c).unwrap();
+        let def = json!({
+            "version": 1,
+            "nodes": [
+                {"id":"n0","type":"start","config":{}},
+                {"id":"n1","type":"mcp_tool","config":{
+                    "tool":"demo:check_anomalies",
+                    "args":{"cwd": dir.path().to_string_lossy()},
+                    "review_handoff":{"mode":"paths","paths":["report/01.md","report/02.md"]}
+                }},
+                {"id":"rv1","type":"review_loop","config":{"source":"n1","items_path":"review_items"}},
+                {"id":"n_end","type":"end","config":{}}
+            ],
+            "edges": [{"from":"n0","to":"n1"},{"from":"n1","to":"rv1"},{"from":"rv1","to":"n_end"}]
+        });
+        let p = crate::models::SopUpsertPayload {
+            id: Some("sop-handoff-paths".into()), name: "节点交接".into(),
+            trigger_json: "{}".into(), risk: "low".into(), owner_policy: "human".into(),
+            definition: def, expect_version: None, description: None,
+        };
+        store::upsert_sop(&c, &p).unwrap();
+        let run_id = start_run(&c, "sop-handoff-paths", "build", "manual", &json!({}), &SilentTool, &MockProvider).unwrap();
+        let st = store::get_review_state(&c, &run_id, "rv1").unwrap().unwrap();
+        assert_eq!(st.total, 2);
+        assert_eq!(st.items[0]["title"], "01.md");
+        assert_eq!(st.items[1]["title"], "02.md");
+    }
+
+    #[test]
+    fn node_review_handoff_paths_partial_missing_keeps_valid_items() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("ok.md"), "# ok").unwrap();
+        let node = crate::domain::sop::SopNode {
+            id: "n1".into(), node_type: NodeType::McpTool,
+            config: json!({"review_handoff":{"mode":"paths","paths":[
+                dir.path().join("ok.md").to_string_lossy(),
+                dir.path().join("missing-1.md").to_string_lossy(),
+                dir.path().join("missing-2.md").to_string_lossy()
+            ]}}),
+        };
+        let mut out = json!({"ok": true});
+        node_review_items(&node, &json!({}), &mut out).unwrap();
+        let items = out["review_items"].as_array().unwrap();
+        assert_eq!(items.len(), 3, "清单中的全部路径都应按原顺序成为审阅项");
+        assert_eq!(items[0]["title"], "ok.md");
+        assert!(items[0].get("missing").is_none());
+        assert_eq!(items[1]["title"], "missing-1.md");
+        assert_eq!(items[1]["missing"], true);
+        assert_eq!(items[2]["title"], "missing-2.md");
+        assert_eq!(items[2]["missing"], true);
+        let expanded = expand_review_items(&out["review_items"], 10, &[], None).unwrap();
+        assert_eq!(expanded.len(), 3);
+        let raw = review_item_raw(expanded[1]["path"].as_str().unwrap(), "missing-1.md", true).unwrap();
+        assert!(raw["artifacts"][0]["text"].as_str().unwrap().contains("无此文件"));
+    }
+
+    #[test]
+    fn node_review_handoff_paths_all_missing_becomes_review_items() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = crate::domain::sop::SopNode {
+            id: "n1".into(), node_type: NodeType::McpTool,
+            config: json!({"review_handoff":{"mode":"paths","paths":[
+                dir.path().join("missing-1.md").to_string_lossy(),
+                dir.path().join("missing-2.md").to_string_lossy()
+            ]}}),
+        };
+        let mut out = json!({"ok": true});
+        node_review_items(&node, &json!({}), &mut out).unwrap();
+        let items = out["review_items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().all(|i| i["missing"] == true));
     }
 }

@@ -60,6 +60,7 @@ export type GateRow = {
   decidedAt: number | null;
   decision: string | null;
   note: string | null;
+  archivedAt?: number | null;
 };
 
 export type AcceptanceRow = {
@@ -148,6 +149,7 @@ export type ToolRow = {
   readOnly: boolean;
   visible: boolean;
   description: string;
+  argHints?: string[];
 };
 
 export type ToolGrantRow = {
@@ -261,6 +263,10 @@ export function runArbitrate(runId: string, decision: string, note?: string): Pr
 }
 export function gateDecide(gateId: string, decision: string, note?: string): Promise<void> {
   return invoke("gate_decide", { payload: { gateId, decision, note: note ?? null } });
+}
+/** 归档历史待办门（保留审计行，不改 run 状态）；0 表示归档全部未裁决门。 */
+export function gateArchiveStale(olderThanSecs?: number): Promise<number> {
+  return invoke("gate_archive_stale", { olderThanSecs: olderThanSecs ?? null });
 }
 export function schedulerTick(): Promise<SchedulerTickResult> {
   return invoke("scheduler_tick");

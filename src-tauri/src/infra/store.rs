@@ -565,7 +565,7 @@ pub fn insert_gate_iter(
 
 pub fn get_gate(conn: &Connection, id: &str) -> AppResult<GateRow> {
     conn.query_row(
-        "SELECT id,run_id,step_id,reason,prompt,payload_json,requested_at,decided_at,decision,note \
+        "SELECT id,run_id,step_id,reason,prompt,payload_json,requested_at,decided_at,decision,note,archived_at \
          FROM human_gates WHERE id=?1",
         params![id],
         |r| Ok(GateRow {
@@ -579,6 +579,7 @@ pub fn get_gate(conn: &Connection, id: &str) -> AppResult<GateRow> {
             decided_at: r.get(7)?,
             decision: r.get(8)?,
             note: r.get(9)?,
+            archived_at: r.get(10)?,
         }),
     )
     .optional()
@@ -587,11 +588,12 @@ pub fn get_gate(conn: &Connection, id: &str) -> AppResult<GateRow> {
 }
 
 pub fn list_gates(conn: &Connection, pending_only: bool) -> AppResult<Vec<GateRow>> {
+    // 待办队列只含「未裁决且未归档」的门；已归档门仍留在库里供审计，gate_list(false) 可查全量。
     let sql = if pending_only {
-        "SELECT id,run_id,step_id,reason,prompt,payload_json,requested_at,decided_at,decision,note \
-         FROM human_gates WHERE decided_at IS NULL ORDER BY requested_at"
+        "SELECT id,run_id,step_id,reason,prompt,payload_json,requested_at,decided_at,decision,note,archived_at \
+         FROM human_gates WHERE decided_at IS NULL AND archived_at IS NULL ORDER BY requested_at"
     } else {
-        "SELECT id,run_id,step_id,reason,prompt,payload_json,requested_at,decided_at,decision,note \
+        "SELECT id,run_id,step_id,reason,prompt,payload_json,requested_at,decided_at,decision,note,archived_at \
          FROM human_gates ORDER BY requested_at DESC"
     };
     let mut stmt = conn.prepare(sql).map_err(|e| AppError::Db(e.to_string()))?;
@@ -608,11 +610,25 @@ pub fn list_gates(conn: &Connection, pending_only: bool) -> AppResult<Vec<GateRo
                 decided_at: r.get(7)?,
                 decision: r.get(8)?,
                 note: r.get(9)?,
+                archived_at: r.get(10)?,
             })
         })
         .map_err(|e| AppError::Db(e.to_string()))?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(|e| AppError::Db(e.to_string()))
+}
+
+/// 归档 requested_at < cutoff 的历史待办门：只写 archived_at，
+/// 不改 decision / decided_at / run 状态，也不影响任何新 run 的触发与推进。
+pub fn archive_gates_older_than(conn: &Connection, cutoff: i64) -> AppResult<usize> {
+    let n = conn
+        .execute(
+            "UPDATE human_gates SET archived_at=?1 \
+             WHERE decided_at IS NULL AND archived_at IS NULL AND requested_at < ?2",
+            params![now_secs(), cutoff],
+        )
+        .map_err(|e| AppError::Db(e.to_string()))?;
+    Ok(n)
 }
 
 pub fn decide_gate(
@@ -684,7 +700,7 @@ pub fn run_detail(conn: &Connection, run_id: &str) -> AppResult<RunDetail> {
 fn list_gates_for_run(conn: &Connection, run_id: &str) -> AppResult<Vec<GateRow>> {
     let mut stmt = conn
         .prepare(
-            "SELECT id,run_id,step_id,reason,prompt,payload_json,requested_at,decided_at,decision,note \
+            "SELECT id,run_id,step_id,reason,prompt,payload_json,requested_at,decided_at,decision,note,archived_at \
              FROM human_gates WHERE run_id=?1 ORDER BY requested_at",
         )
         .map_err(|e| AppError::Db(e.to_string()))?;
@@ -701,6 +717,7 @@ fn list_gates_for_run(conn: &Connection, run_id: &str) -> AppResult<Vec<GateRow>
                 decided_at: r.get(7)?,
                 decision: r.get(8)?,
                 note: r.get(9)?,
+                archived_at: r.get(10)?,
             })
         })
         .map_err(|e| AppError::Db(e.to_string()))?;
@@ -863,14 +880,20 @@ pub enum GateState {
     Rejected,
 }
 
-/// 按 (step_id, iteration) 查该轮人工门的最新裁决；review_loop 之外 iteration 恒 0。
-pub fn gate_state_for_step(conn: &Connection, step_id: &str, iteration: i64) -> AppResult<GateState> {
+/// 按 (run_id, step_id, iteration) 查该轮人工门的最新裁决；review_loop 之外 iteration 恒 0。
+/// 必须带 run_id：历史 run 的门永远不能替本次 run 裁决，也不能挡住本次 run。
+pub fn gate_state_for_step(
+    conn: &Connection,
+    run_id: &str,
+    step_id: &str,
+    iteration: i64,
+) -> AppResult<GateState> {
     let decisions: Vec<Option<String>> = {
         let mut stmt = conn
-            .prepare("SELECT decision FROM human_gates WHERE step_id=?1 AND iteration=?2 ORDER BY requested_at DESC, rowid DESC")
+            .prepare("SELECT decision FROM human_gates WHERE run_id=?1 AND step_id=?2 AND iteration=?3 ORDER BY requested_at DESC, rowid DESC")
             .map_err(|e| AppError::Db(e.to_string()))?;
         let rows = stmt
-            .query_map(params![step_id, iteration], |r| r.get::<_, Option<String>>(0))
+            .query_map(params![run_id, step_id, iteration], |r| r.get::<_, Option<String>>(0))
             .map_err(|e| AppError::Db(e.to_string()))?;
         rows.filter_map(|r| r.ok()).collect()
     };
@@ -942,16 +965,34 @@ mod review_loop_tests {
     fn gate_iterations_are_independent() {
         let conn = setup();
         let g0 = insert_gate_iter(&conn, "r1", "st1", "review_item", "第 1 项", None, 0).unwrap();
-        assert_eq!(gate_state_for_step(&conn, "st1", 0).unwrap(), GateState::Pending);
+        assert_eq!(gate_state_for_step(&conn, "r1", "st1", 0).unwrap(), GateState::Pending);
         decide_gate(&conn, &g0, "approve", None).unwrap();
-        assert_eq!(gate_state_for_step(&conn, "st1", 0).unwrap(), GateState::Approved);
-        assert_eq!(gate_state_for_step(&conn, "st1", 1).unwrap(), GateState::None);
+        assert_eq!(gate_state_for_step(&conn, "r1", "st1", 0).unwrap(), GateState::Approved);
+        assert_eq!(gate_state_for_step(&conn, "r1", "st1", 1).unwrap(), GateState::None);
 
         let g1 = insert_gate_iter(&conn, "r1", "st1", "review_item", "第 2 项", None, 1).unwrap();
-        assert_eq!(gate_state_for_step(&conn, "st1", 1).unwrap(), GateState::Pending);
+        assert_eq!(gate_state_for_step(&conn, "r1", "st1", 1).unwrap(), GateState::Pending);
         decide_gate(&conn, &g1, "reject", None).unwrap();
-        assert_eq!(gate_state_for_step(&conn, "st1", 1).unwrap(), GateState::Rejected);
-        assert_eq!(gate_state_for_step(&conn, "st1", 0).unwrap(), GateState::Approved);
+        assert_eq!(gate_state_for_step(&conn, "r1", "st1", 1).unwrap(), GateState::Rejected);
+        assert_eq!(gate_state_for_step(&conn, "r1", "st1", 0).unwrap(), GateState::Approved);
+    }
+
+    #[test]
+    fn archive_gates_keeps_audit_and_isolates_other_runs() {
+        let conn = setup();
+        let g = insert_gate(&conn, "r1", "st1", "anomaly_review", "历史门", None).unwrap();
+        // 同 step/iteration 的另一条 run 不受 r1 的门影响。
+        assert_eq!(gate_state_for_step(&conn, "r2", "st1", 0).unwrap(), GateState::None);
+        assert_eq!(list_gates(&conn, true).unwrap().len(), 1);
+        assert_eq!(archive_gates_older_than(&conn, now_secs() + 1).unwrap(), 1);
+        assert!(list_gates(&conn, true).unwrap().is_empty(), "归档后不进待办队列");
+        assert_eq!(list_gates(&conn, false).unwrap().len(), 1, "审计行仍保留");
+        let row = get_gate(&conn, &g).unwrap();
+        assert!(row.archived_at.is_some());
+        assert!(row.decided_at.is_none(), "归档不得改写裁决");
+        // 归档后再裁决仍生效，run 状态机可读到裁决。
+        decide_gate(&conn, &g, "approve", None).unwrap();
+        assert_eq!(gate_state_for_step(&conn, "r1", "st1", 0).unwrap(), GateState::Approved);
     }
 
     #[test]

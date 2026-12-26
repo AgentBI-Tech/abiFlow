@@ -165,6 +165,7 @@ export default function CustomToolsPanel({ onError }: { onError: (s: string) => 
 
   // 新建或编辑工具：同 id 再 upsert 即覆盖；保存后默认给三阶段对应 plane 授权。
   const saveTool = () => act(editingId ? L("保存修改") : L("保存工具"), async () => {
+    setNotice(""); onError("");
     const scope = JSON.parse(scopeText);
     scope.output_fields = outputText.split("\n").map((s) => s.trim()).filter(Boolean).map((line) => {
       const i = line.indexOf(":");
@@ -182,6 +183,7 @@ export default function CustomToolsPanel({ onError }: { onError: (s: string) => 
       await toolGrantSet(id, m, true, [scope.plane ?? "public"]);
     }
     setEditingId("");
+    setNotice(L("已保存工具 {id}，并已授权三阶段（public 面），现在即可在 SOP 中调用。").replace("{id}", id));
   });
 
   // 点「修改」读回完整定义回填表单，并切到 HTTP 页。
@@ -595,6 +597,7 @@ export default function CustomToolsPanel({ onError }: { onError: (s: string) => 
       {activeTab === "http" && (
       <section className="card" data-testid="pane-http">
         <h2>{editingId ? L("修改工具") : L("自定义 HTTP 工具（工具即数据）")}</h2>
+        {notice && <div className="notice" data-testid="http-save-notice">{notice}<button onClick={() => setActiveTab("registered")}>{L("去已注册工具")}</button></div>}
         {editingId && <p className="sub-row" style={{ color: "var(--brand-deep)" }}>{L("正在修改：")}<code>{editingId}</code></p>}
         <p className="sub-row">
           {L("改 scope 里的 url/method/query 即可指向任何服务；鉴权用")} <code>{"{{cred:ref_id}}"}</code>{L("，")}

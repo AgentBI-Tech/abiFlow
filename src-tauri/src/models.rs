@@ -177,6 +177,7 @@ pub struct GateRow {
     pub decided_at: Option<i64>,
     pub decision: Option<String>,
     pub note: Option<String>,
+    pub archived_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -373,6 +374,9 @@ pub struct ToolRow {
     pub visible: bool,
     /// 人写的工具作用说明（界面展示用；执行真相仍在 scope_json）。
     pub description: String,
+    /// scope_json 中 {{arg:name}} 占位符去重列表，供 SOP 节点自动生成参数表单。
+    #[serde(default)]
+    pub arg_hints: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -14,7 +14,7 @@ const MIGRATION_V11: &str = include_str!("../../migrations/011_schedule_mode.sql
 const MIGRATION_V12: &str = include_str!("../../migrations/012_artifacts.sql");
 const MIGRATION_V13: &str = include_str!("../../migrations/013_review_loop.sql");
 const MIGRATION_V14: &str = include_str!("../../migrations/014_review_source.sql");
-const SCHEMA_VERSION: i64 = 14;
+const SCHEMA_VERSION: i64 = 15;
 
 /// v2 要新增的列（table, column, ALTER 语句）。逐列按存在性执行，保证幂等。
 const V2_COLUMNS: &[(&str, &str, &str)] = &[
@@ -206,6 +206,19 @@ fn migrate(conn: &Connection) -> AppResult<()> {
     }
     conn.execute(
         "INSERT OR IGNORE INTO schema_meta(version, applied_at) VALUES (14, CAST(strftime('%s','now') AS INTEGER))",
+        [],
+    )
+    .map_err(|e| AppError::Db(e.to_string()))?;
+    // v15: human_gates.archived_at（历史待办归档，保留审计行，不改 decision/decided_at/run 状态）。
+    if !column_exists(conn, "human_gates", "archived_at")? {
+        conn.execute(
+            "ALTER TABLE human_gates ADD COLUMN archived_at INTEGER",
+            [],
+        )
+        .map_err(|e| AppError::Db(format!("迁移 v15 失败（archived_at）：{}", e)))?;
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_meta(version, applied_at) VALUES (15, CAST(strftime('%s','now') AS INTEGER))",
         [],
     )
     .map_err(|e| AppError::Db(e.to_string()))?;

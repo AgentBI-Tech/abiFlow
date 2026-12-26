@@ -8,6 +8,10 @@ use crate::domain::llm::LlmProvider;
 use crate::infra::store;
 use crate::models::{now_secs, AppResult, SchedulerTickResult};
 
+/// 历史待办门自动归档阈值：超过 24 小时未裁决的门退出待办队列（审计行保留），
+/// 绝不影响到期调度触发，也不替用户做批准/驳回决定。
+pub const STALE_GATE_TTL_SECS: i64 = 86400;
+
 /// 计算某到期项的下次触发时间：cron 模式用表达式求下一次匹配，否则 now + interval_secs。
 fn next_run_at(interval_secs: i64, cron_expr: Option<&str>, now: i64) -> AppResult<i64> {
     match cron_expr {
@@ -79,6 +83,9 @@ pub fn tick(
     let now = now_secs();
     let mut started = Vec::new();
     let mut errors = Vec::new();
+
+    // 本次是本次，历史是历史：旧待办门只归档出待办队列，不阻挡任何到期/手动触发。
+    let _ = store::archive_gates_older_than(conn, now - STALE_GATE_TTL_SECS)?;
 
     // 第二类触发：先消费事件（事件无 next_run_at，不走 schedules 表）。
     trigger_from_events(conn, events, tools, llm, &mut started, &mut errors)?;
@@ -160,6 +167,23 @@ mod tests {
         // 同一时刻再 tick 不应重复触发（next 已推到未来）。
         let r2 = tick(&c, &src, &DemoTools, &llm).unwrap();
         assert!(r2.started.is_empty());
+    }
+
+    #[test]
+    fn pending_gates_never_block_due_schedule_and_stale_gates_archive() {
+        let c = db::open_in_memory().unwrap();
+        executor::demo_install(&c).unwrap();
+        // 制造一条历史待办门（模拟长期未处理的演示调度）。
+        c.execute("INSERT INTO runs(id,sop_id,sop_version,status,mode,trigger_by) VALUES ('run-old','sop-demo-daily-anomaly',1,'wait_human','build','scheduler')", []).unwrap();
+        c.execute("INSERT INTO steps(id,run_id,seq,node_type,owner,status) VALUES ('step-old','run-old',1,'human_gate','human','wait_human')", []).unwrap();
+        let old_gate = store::insert_gate(&c, "run-old", "step-old", "anomaly_review", "历史待办", None).unwrap();
+        c.execute("UPDATE human_gates SET requested_at=1 WHERE id=?1", rusqlite::params![&old_gate]).unwrap();
+        // 到期调度照常触发，不因历史门而跳过本次。
+        c.execute("UPDATE schedules SET next_run_at=1", []).unwrap();
+        let r = tick(&c, &InMemoryEventSource::new(), &DemoTools, &MockProvider).unwrap();
+        assert_eq!(r.started.len(), 1, "本次触发不得被历史待办门挡住");
+        assert!(store::list_gates(&c, true).unwrap().iter().all(|g| g.id != old_gate), "超期门应退出待办队列");
+        assert_eq!(store::list_gates(&c, false).unwrap().iter().filter(|g| g.id == old_gate).count(), 1, "归档不删审计行");
     }
 
     #[test]

@@ -5,7 +5,7 @@ import { formatTime, L } from "../lib/i18n";
 // （兼容老 SOP）。坐标随 sopUpsert 落库；后端 definition 原样存 JSON、executor 忽略未知字段，不影响运行。
 // 节点带显式 style 宽高——实测 WebKitGTK 下缺尺寸会让 fitView 把节点缩到不可见（11-20 白屏）。
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ReactFlow,
   Background,
@@ -23,7 +23,7 @@ import {
 import "@xyflow/react/dist/style.css";
 import { Pencil, Save, Trash2, Play, Bot, Wrench, UserCheck, ShieldCheck, GitBranch, Square, ListChecks } from "lucide-react";
 
-import { sopGet, sopUpsert, type SopRow, type SopVersionInfo } from "../lib/ipc";
+import { sopGet, sopUpsert, toolList, type SopRow, type SopVersionInfo, type ToolRow } from "../lib/ipc";
 import ComboSelect, { type ComboOption } from "./ComboSelect";
 
 type AstNode = { id: string; type: string; config?: Record<string, unknown>; position?: { x: number; y: number } };
@@ -188,6 +188,9 @@ export default function SopEditor({ sop, lang, onSaved }: { sop: SopRow; lang: "
   const [versions, setVersions] = useState<SopVersionInfo[]>([]);
   // 有未保存改动（拖动节点 / 改配置 / 改名 / 增删）。保存或切 SOP 后清除。
   const [dirty, setDirty] = useState(false);
+  // 已注册工具清单：供 mcp_tool 节点下拉选择与参数表单使用。
+  const [tools, setTools] = useState<ToolRow[]>([]);
+  useEffect(() => { void toolList("agent", "build").then(setTools).catch(() => setTools([])); }, []);
 
   const initial = useMemo(() => {
     let def: AstDef;
@@ -396,6 +399,7 @@ export default function SopEditor({ sop, lang, onSaved }: { sop: SopRow; lang: "
               <h3>{typeLabel(String((selNodeObj.data as Record<string, unknown>).nodeType)) ?? L("节点")} · {selNodeObj.id}</h3>
               <NodeConfigEditor
                 node={selNodeObj}
+                tools={tools}
                 onPatch={(p) => { patchCfg(p); setTimeout(() => refreshDetail({ ...selNodeObj, data: { ...(selNodeObj.data as object), cfg: { ...((selNodeObj.data as Record<string, unknown>).cfg as object ?? {}), ...p } } }), 0); }}
               />
             </>
@@ -442,10 +446,25 @@ export default function SopEditor({ sop, lang, onSaved }: { sop: SopRow; lang: "
   );
 }
 
+/** 读取节点 args（可能是 raw JSON 文本或已解析对象）。 */
+function readArgs(cfg: Record<string, unknown>): Record<string, unknown> {
+  if (typeof cfg.args === "string") {
+    try {
+      const v = JSON.parse(cfg.args);
+      return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+    } catch { return {}; }
+  }
+  return cfg.args && typeof cfg.args === "object" && !Array.isArray(cfg.args)
+    ? cfg.args as Record<string, unknown> : {};
+}
+
 /** 按节点类型渲染 config 编辑控件。 */
-function NodeConfigEditor({ node, onPatch }: { node: Node; onPatch: (p: Record<string, unknown>) => void }) {
+function NodeConfigEditor({ node, tools, onPatch }: { node: Node; tools: ToolRow[]; onPatch: (p: Record<string, unknown>) => void }) {
   const cfg = ((node.data as Record<string, unknown>).cfg as Record<string, unknown>) ?? {};
   const type = String((node.data as Record<string, unknown>).nodeType);
+  // 路径清单文本域保留未提交的换行/空行：若直接由 paths 数组重建 value，
+  // 按下 Enter 产生的尾部空行会被 filter(Boolean) 抹掉，导致无法换行输入第二条。
+  const pathsDraftRef = useRef<{ nodeId: string; raw: string } | null>(null);
   const str = (key: string, label: string, placeholder = "") => (
     <label className="stack">{label}
       <input value={String(cfg[key] ?? "")} placeholder={placeholder}
@@ -453,11 +472,137 @@ function NodeConfigEditor({ node, onPatch }: { node: Node; onPatch: (p: Record<s
     </label>
   );
   switch (type) {
-    case "mcp_tool":
-      return <div className="stack">{str("tool", L("工具 id（须已在工具与权限中注册）"), "demo:check_anomalies")}
-        <label className="stack">{L("参数 JSON（args）")}
-          <textarea rows={4} value={typeof cfg.args === "string" ? cfg.args : JSON.stringify(cfg.args ?? {}, null, 2)}
-            onChange={(e) => onPatch({ args: e.target.value })} /></label></div>;
+    case "mcp_tool": {
+      const toolId = String(cfg.tool ?? "");
+      const selected = tools.find((t) => t.id === toolId);
+      const options: ComboOption[] = [
+        { value: "", label: L("请选择工具"), translate: false },
+        ...tools.map((t) => ({
+          value: t.id,
+          label: `${t.title || t.id} · ${t.id}${t.risk === "high" ? ` [${L("高风险")}]` : ""}`,
+          translate: false as const,
+        })),
+      ];
+      const args = readArgs(cfg);
+      const patchArgs = (p: Record<string, unknown>) => onPatch({ args: { ...args, ...p } });
+      const handoff = cfg.review_handoff && typeof cfg.review_handoff === "object" && !Array.isArray(cfg.review_handoff)
+        ? cfg.review_handoff as Record<string, unknown> : {};
+      const patchHandoff = (p: Record<string, unknown>) => onPatch({ review_handoff: { ...handoff, ...p } });
+      const handoffMode = String(handoff.mode ?? "auto");
+      const handoffOptions: ComboOption[] = [
+        { value: "auto", label: L("自动（从 stdout 识别 review_items）"), translate: false },
+        { value: "paths", label: L("指定文件清单（不依赖 stdout）"), translate: false },
+      ];
+      return <div className="stack">
+        <label className="stack">{L("选择工具")}
+          <ComboSelect options={options} value={toolId} searchable testId="node-tool-picker"
+            searchPlaceholder={L("按名称或 id 搜索工具…")} menuWidth={340}
+            onChange={(v) => onPatch({ tool: v, args: {} })} triggerClassName="combo-trigger form" />
+        </label>
+        {toolId && !selected && <p className="sub-row">{L("该工具 id 未在当前已注册清单中，可能是旧 SOP 或外部工具，可展开下方手动编辑。")}</p>}
+        <details data-testid="node-tool-raw-id">
+          <summary>{L("手动输入工具 id")}</summary>
+          {str("tool", L("工具 id"), "demo:check_anomalies")}
+        </details>
+
+        {selected?.id === "builtin:shell-exec" ? (
+          <div className="stack" data-testid="node-shell-exec-args">
+            <p className="sub-row">{L("默认 argv 直接执行（跨平台一致，不经 shell）；需要管道/重定向时勾 shell。全局黑名单拦破坏性命令，默认不授权且每次执行前人工确认，禁止固化为导出模板。")}</p>
+            <label className="stack">{L("命令（command）")}
+              <input value={String(args.command ?? "")} placeholder="python3"
+                onChange={(e) => patchArgs({ command: e.target.value })} /></label>
+            <label className="stack">{L("参数（空格分隔，argv 数组）")}
+              <input value={Array.isArray(args.args) ? args.args.join(" ") : String(args.args ?? "")}
+                placeholder="tools/foo.py --add 2000"
+                onChange={(e) => patchArgs({ args: e.target.value.split(/\s+/).filter(Boolean) })} /></label>
+            <label className="tool-check"><input type="checkbox" checked={args.shell === true}
+              onChange={(e) => patchArgs({ shell: e.target.checked })} />
+              <span>{L("shell 模式（Unix sh -c / Windows cmd /C）")}</span></label>
+            <label className="stack">{L("工作目录 cwd（可选，留空=应用数据目录）")}
+              <input value={String(args.cwd ?? "")} placeholder={L("留空使用应用数据目录")}
+                onChange={(e) => patchArgs({ cwd: e.target.value })} /></label>
+            <div className="row">
+              <label className="stack">{L("超时（秒，0=不限）")}
+                <input type="number" min={0} max={86400} value={Number(args.timeout_s ?? 60)}
+                  onChange={(e) => patchArgs({ timeout_s: Number(e.target.value) })} /></label>
+              <label className="stack">{L("输出上限（字节）")}
+                <input type="number" min={1024} max={1048576} value={Number(args.max_output_bytes ?? 65536)}
+                  onChange={(e) => patchArgs({ max_output_bytes: Number(e.target.value) })} /></label>
+            </div>
+            <label className="tool-check"><input type="checkbox" checked={args.confirm !== false}
+              onChange={(e) => patchArgs({ confirm: e.target.checked })} />
+              <span>{L("执行前人工确认（默认开启）")}</span></label>
+            <label className="stack">{L("追加禁用词（逗号分隔，可选）")}
+              <input value={Array.isArray(args.blocked) ? args.blocked.join(",") : String(args.blocked ?? "")}
+                placeholder="--drop,rmdir"
+                onChange={(e) => patchArgs({ blocked: e.target.value.split(/[,，\s]+/).filter(Boolean) })} /></label>
+            <details>
+              <summary>{L("平台专属命令 / 高级 shell 选项")}</summary>
+              <div className="stack">
+                {(["linux", "macos", "windows"] as const).map((os) => {
+                  const cmds = args.commands && typeof args.commands === "object" ? args.commands as Record<string, unknown> : {};
+                  return <label className="stack" key={os}>{os}
+                    <input value={String(cmds[os] ?? "")} placeholder={L("留空则用 command")}
+                      onChange={(e) => patchArgs({ commands: { ...cmds, [os]: e.target.value } })} /></label>;
+                })}
+                <label className="stack">shell_bin
+                  <input value={String(args.shell_bin ?? "")} placeholder="bash / powershell"
+                    onChange={(e) => patchArgs({ shell_bin: e.target.value })} /></label>
+              </div>
+            </details>
+          </div>
+        ) : (selected?.argHints?.length ?? 0) > 0 ? (
+          <div className="stack" data-testid="node-tool-args-form">
+            <p className="sub-row">{L("按工具定义自动生成参数；密钥可用 {{cred:ref_id}} 引用。")}</p>
+            {selected!.argHints!.map((k) => (
+              <label className="stack" key={k}>{k}
+                <input value={String(args[k] ?? "")} placeholder={L("填写参数值")}
+                  onChange={(e) => patchArgs({ [k]: e.target.value })} /></label>
+            ))}
+          </div>
+        ) : null}
+
+        <details data-testid="node-review-handoff">
+          <summary>{L("对接 review_loop（输出 → 审阅项）")}</summary>
+          <div className="stack">
+            <label className="stack">{L("交接方式")}
+              <ComboSelect options={handoffOptions} value={handoffMode} testId="node-handoff-mode"
+                onChange={(v) => patchHandoff({ mode: v })} triggerClassName="combo-trigger form" menuWidth={280} /></label>
+            {handoffMode === "paths" ? (
+              <>
+                <label className="stack">{L("审阅文件清单（每行一个路径）")}
+                  <textarea rows={5} data-testid="node-handoff-paths"
+                    placeholder={"/path/to/report/01.md"}
+                    value={(() => {
+                      const fromCfg = Array.isArray(handoff.paths) ? handoff.paths.map(String).join("\n") : "";
+                      const draft = pathsDraftRef.current;
+                      if (draft && draft.nodeId === node.id
+                        && draft.raw.split("\n").map((s) => s.trim()).filter(Boolean).join("\n") === fromCfg) {
+                        return draft.raw;
+                      }
+                      return fromCfg;
+                    })()}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      pathsDraftRef.current = { nodeId: String(node.id), raw };
+                      patchHandoff({ paths: raw.split("\n").map((s) => s.trim()).filter(Boolean) });
+                    }} /></label>
+                <p className="sub-row">{L("相对路径按本节点 cwd 解析；文件缺失会在页面列出具体路径。review_loop 的「上游输出节点」填本节点 id。")}</p>
+              </>
+            ) : (
+              <p className="sub-row">{L("保持现有行为：脚本 stdout 打印含 review_items 的 JSON，由本节点自动提升为审阅项。")}</p>
+            )}
+          </div>
+        </details>
+
+        <details data-testid="node-tool-args-raw">
+          <summary>{L("高级：参数 JSON（args）")}</summary>
+          <label className="stack">{L("参数 JSON（args）")}
+            <textarea rows={4} value={typeof cfg.args === "string" ? cfg.args : JSON.stringify(cfg.args ?? {}, null, 2)}
+              onChange={(e) => onPatch({ args: e.target.value })} /></label>
+        </details>
+      </div>;
+    }
     case "agent_step":
       return <div className="stack">{str("goal", L("任务目标"))}
         <label className="stack">owner
@@ -474,6 +619,9 @@ function NodeConfigEditor({ node, onPatch }: { node: Node; onPatch: (p: Record<s
           <input type="number" min={1} max={10000} value={Number(cfg.max_items ?? 500)}
             onChange={(e) => onPatch({ max_items: Number(e.target.value) })} /></label>
         <p className="sub-row">{L("一项一文件、按文件名排序；也可留空 dir，改由上游输出的 review_items 提供（source / items_path）；可用 when=terminated 出边做优雅收尾。")}</p>
+        <label className="tool-check"><input type="checkbox" checked={cfg.newer_than_run === true}
+          onChange={(e) => onPatch({ newer_than_run: e.target.checked })} />
+          <span>{L("只审阅本次运行后新产生的文件（按修改时间过滤，避免看到上次残留）")}</span></label>
         {str("source", L("上游输出节点（仅不用 dir 时）"), "input")}
         {str("items_path", L("审阅项数组字段（仅不用 dir 时）"), "review_items")}
       </div>;

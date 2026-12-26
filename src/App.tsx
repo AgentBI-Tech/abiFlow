@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react
 import { listen } from "@tauri-apps/api/event";
 import {
   LayoutDashboard, Workflow, Wrench, Puzzle, BookOpen, Sparkles, Settings2, LogIn, UserRound, LockKeyhole, ChevronDown, ChartNoAxesCombined,
-  ListTree, Pencil, Eye, Columns3, FilePlus2, Trash2, CalendarClock, Square, LayoutGrid, GripVertical, CircleHelp,
+  ListTree, Pencil, Eye, Columns3, FilePlus2, Trash2, CalendarClock, Square, LayoutGrid, GripVertical, CircleHelp, AlertTriangle,
 } from "lucide-react";
 import ToolsPanel from "./components/ToolsPanel";
 import StageSelect, { StageBadge } from "./components/StageSelect";
@@ -34,6 +34,8 @@ import {
   configGet,
   dashboardGet,
   errMessage,
+  gateArchiveStale,
+  gateDecide,
   runGet,
   runList,
   runStart,
@@ -54,6 +56,13 @@ import {
 
 // 后端 resume 失败时写入 run.note 的标记，界面据此显示错误横幅。
 const ERROR_NOTE_MARK = "推进失败：";
+// 节点级 review_handoff 缺失审阅文件时写入 run.note 的标记，前端展示带图标的路径清单。
+const MISSING_MARK = "审阅文件未生成：";
+function missingFiles(note: string | null | undefined): string[] {
+  if (!note || !note.includes(MISSING_MARK)) return [];
+  const tail = note.slice(note.indexOf(MISSING_MARK) + MISSING_MARK.length);
+  return tail.split("；").map((s) => s.replace(/（[^）]*）\s*$/, "").trim()).filter(Boolean);
+}
 
 const RISK_LABEL: Record<string, string> = { low: "低风险", medium: "中风险", high: "高风险" };
 const OWNER_LABEL: Record<string, string> = { human: "全人工", agent: "全 Agent", hybrid: "人机协同" };
@@ -268,6 +277,8 @@ export default function App() {
   }
   // 运行时结果面板：展开偏好存 localStorage（默认展开）；手动点选步骤后暂停自动跟随。
   const [resultPanelOpen, setResultPanelOpen] = useState(() => localStorage.getItem("abiflow.resultPanel") !== "0");
+  // 独立人工待办队列：历史/其它 run 的门都在这里，绝不混进新 run 的结果面板。
+  const [gateQueueOpen, setGateQueueOpen] = useState(false);
   // 产物（2026-12-23）：artifact:ready 轻提醒 → artifact_list 拉元信息 → artifact_read 按需取内容
   const [artifacts, setArtifacts] = useState<ArtifactRow[]>([]);
   const [activeArtifactId, setActiveArtifactId] = useState<string | null>(null);
@@ -426,10 +437,14 @@ export default function App() {
   }
 
   // 不弹抽屉：直接切到运营看板的时间线视图，并定位到指定 run（不改页面滚动位置，避免跳动）。
+  // 本次是本次，历史是历史：切 run 时立即清掉上一帧详情与自动展开记忆，旧 run 的批准门不会闪到新 run 上。
   function focusRun(id: string) {
     setTab("board");
     setBoardView("timeline");
     setTargetRunId(id);
+    setGanttDetail(null);
+    setReviewRunId("");
+    autoOpenedGateKey.current = "";
     setSopPickerOpen(false);
     setPillFilter("");
     setErr("");
@@ -448,29 +463,21 @@ export default function App() {
     });
   }
 
-  // 人工操作已移入结果面板：有待处理人工门时自动展开（同 run 同组门只自动展开一次，
-  // 用户手动关闭后不再弹出；切到新的待处理门会重新展开）。
+  // 人工操作已移入结果面板：仅当前展示的 run 有待处理人工门时自动展开（同 run 同组门只自动展开一次，
+  // 用户手动关闭后不再弹出；切到新的待处理门会重新展开）。其它 run 的门一律进独立的「人工待办」队列。
   const autoOpenedGateKey = useRef("");
-  useEffect(() => {
-    const detail = ganttDetail;
-    if (!detail) return;
-    const pending = detail.gates.filter((g) => g.decidedAt === null);
-    if (!pending.length) return;
-    const key = `${detail.run.id}:${pending.map((g) => g.id).join(",")}`;
-    if (autoOpenedGateKey.current === key) return;
-    autoOpenedGateKey.current = key;
-    setResultPanelOpen(true);
-  }, [ganttDetail]);
 
   useEffect(() => {
     const detail = ganttDetail;
     if (!detail) return;
+    // review_error 与 review_item 同属审阅态：上游文件缺失时报错也直接显示在固定审阅窗口内。
+    const isReviewGate = (g: { reason: string }) => g.reason === "review_item" || g.reason === "review_error";
     if (detail.run.id !== reviewRunId) {
-      if (detail.gates.some((g) => g.decidedAt === null && g.reason === "review_item")) {
+      if (detail.gates.some((g) => g.decidedAt === null && isReviewGate(g))) {
         setReviewRunId(detail.run.id);
       }
     } else if (["done", "failed", "cancelled"].includes(detail.run.status)
-      || detail.gates.some((g) => g.decidedAt === null && g.reason !== "review_item")) {
+      || detail.gates.some((g) => g.decidedAt === null && !isReviewGate(g))) {
       setReviewRunId("");
     }
   }, [ganttDetail, reviewRunId]);
@@ -621,11 +628,28 @@ export default function App() {
     (!historyStatus || r.status === historyStatus));
   // 甘特/泳道视图：优先展示手动指定的 run，否则展示当前 SOP 在日期范围内最新的一条。
   const activeGanttId = targetRunId || (scopedRuns[0]?.id ?? "");
-  const selectedStep = ganttDetail?.steps.find((s) => s.id === selectedStepId) ?? null;
+  // 当前详情必须匹配选中的 run；未显式指定 run 时还须匹配当前 SOP，避免切 SOP 后残留上次运行的产物。
+  // focusRun 指定了 targetRunId（如从人工待办跳转），详情以该 run 为准，不受当前 SOP 下拉限制。
+  const detailMatchesSop = !!ganttDetail && ganttDetail.run.id === activeGanttId
+    && (!activeSopId || !!targetRunId || ganttDetail.run.sopId === activeSopId);
+  const selectedStep = detailMatchesSop ? ganttDetail.steps.find((s) => s.id === selectedStepId) ?? null : null;
+  const missing = detailMatchesSop ? missingFiles(ganttDetail.run.note) : [];
+
+  useEffect(() => {
+    const detail = ganttDetail;
+    if (!detailMatchesSop || !detail) return;
+    const pending = detail.gates.filter((g) => g.decidedAt === null);
+    if (!pending.length) return;
+    const key = `${detail.run.id}:${pending.map((g) => g.id).join(",")}`;
+    if (autoOpenedGateKey.current === key) return;
+    autoOpenedGateKey.current = key;
+    setResultPanelOpen(true);
+  }, [detailMatchesSop, ganttDetail]);
 
   useEffect(() => {
     activeRunIdRef.current = activeGanttId;
     setSelectedStepId("");
+    setReviewRunId("");
     pinnedRef.current = false;
     setPinnedNotice(null);
     setActiveArtifactId(null);
@@ -639,7 +663,7 @@ export default function App() {
   // step:update → runGet 更新 ganttDetail 后，跟随模式下自动选中最新 running 步。
   // 已完成的 run 没有 running 步，回退到最后一条有输出的步骤，避免面板空白。
   useEffect(() => {
-    if (!autoFollow || !ganttDetail) return;
+    if (!autoFollow || !detailMatchesSop) return;
     const reversed = [...ganttDetail.steps].reverse();
     const latest = reversed.find((s) => s.status === "running")
       ?? reversed.find((s) => s.outputJson)
@@ -930,6 +954,15 @@ export default function App() {
                 <button className={`stat-pill failed${pillFilter === "failed" ? " on" : ""}`}
                   onClick={(e) => openPill(e, "failed")}>{L("失败")} <strong>{countFailed}</strong> {L("次")}</button>
               </div>
+              {/* 运行中不显示历史待办角标：让本次运行的界面完全干净，历史门只在不运行时按需查看 */}
+              {!busy && !(detailMatchesSop && ganttDetail?.run.status === "running") && (
+                <button
+                  className={`gate-queue-toggle${data.pendingGates.length ? " has-pending" : ""}${gateQueueOpen ? " on" : ""}`}
+                  data-testid="gate-queue-toggle"
+                  onClick={() => setGateQueueOpen((v) => !v)}
+                  title={L("历史与其它运行的待办，独立于当前运行")}
+                >{L("历史待办")} <strong>{data.pendingGates.length}</strong></button>
+              )}
               <button
                 className={`result-panel-toggle${resultPanelOpen ? " on" : ""}`}
                 data-testid="result-panel-toggle"
@@ -1053,15 +1086,77 @@ export default function App() {
             </>
           )}
 
+          {gateQueueOpen && (
+            <>
+              <div className="sop-picker-away" onClick={() => setGateQueueOpen(false)} />
+              <div className="gate-queue" data-testid="gate-queue" role="dialog" aria-label={L("历史待办")}>
+                <header className="row gate-queue-head">
+                  <strong>{L("历史待办")} · {data.pendingGates.length} {L("项")}</strong>
+                  <button className="srp-close" onClick={() => setGateQueueOpen(false)} title={L("关闭")}>×</button>
+                </header>
+                <p className="sub-row">{L("这里集中处理历史或其它运行的待批准门；它们不会挡住新运行，也不会在新运行开始时弹出。")}</p>
+                <div className="row actions gate-queue-tools">
+                  <button disabled={!!busy} data-testid="gate-archive-24h"
+                    onClick={() => void act(L("归档 24h 前的门"), async () => {
+                      await gateArchiveStale(86400);
+                    })}>{L("归档 24h 前的门")}</button>
+                  <button disabled={!!busy || data.pendingGates.length === 0} data-testid="gate-archive-all"
+                    onClick={() => void act(L("归档全部（保留审计）"), async () => {
+                      await gateArchiveStale(0);
+                    })}>{L("归档全部（保留审计）")}</button>
+                </div>
+                {data.pendingGates.length === 0 ? (
+                  <p className="empty">{L("当前无待处理人工门。")}</p>
+                ) : (
+                  <ul className="gate-queue-list">
+                    {data.pendingGates.map((g) => {
+                      const gateRun = boardRuns.find((r) => r.id === g.runId);
+                      const sopName = (gateRun && data.sops.find((s) => s.id === gateRun.sopId)?.name)
+                        ?? gateRun?.sopId ?? g.runId;
+                      return (
+                        <li key={g.id} data-gate-id={g.id} className="gate-queue-item">
+                          <div className="row">
+                            <strong>{sopName}</strong>
+                            <span className="ver">{g.reason}</span>
+                            <span className="ver">{formatTime(g.requestedAt, true)}</span>
+                          </div>
+                          <p className="sub-row">{g.prompt}</p>
+                          <div className="row actions">
+                            <button disabled={!!busy} onClick={() => { focusRun(g.runId); setGateQueueOpen(false); }}>
+                              {L("跳到该 run")}
+                            </button>
+                            <button disabled={!!busy} data-gate-action="approve"
+                              onClick={() => void act(L("批准"), () => gateDecide(g.id, "approve"))}>{L("批准通过")}</button>
+                            <button disabled={!!busy} data-gate-action="reject"
+                              onClick={() => void act(L("驳回"), () => gateDecide(g.id, "reject"))}>{L("驳回")}</button>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            </>
+          )}
+
           {/* 看板主体 + 结果面板共占下方区域；SOP 标题与视图切换均在头部卡片最左侧。 */}
           <div className={`board-body${resultPanelOpen ? " with-result" : ""}${reviewMode ? " review-active" : ""}`}>
             <div className="board-body-main">
+          {missing.length > 0 && !reviewMode && (
+            <div className="review-missing-alert" data-testid="review-missing-alert" role="alert">
+              <AlertTriangle size={18} aria-hidden="true" />
+              <div>
+                <strong>{L("以下审阅文件未生成")} · {missing.length}</strong>
+                <ul>{missing.map((p) => <li key={p} title={p}>{p}</li>)}</ul>
+              </div>
+            </div>
+          )}
           {boardView === "board" && (
             <BoardPanel runs={scopedRuns} onOpen={openRun} activeStatus={ganttDetail?.run.status ?? null} />
           )}
           {boardView === "timeline" && (
             <RunTimeline
-              steps={activeSopId && ganttDetail?.run.sopId === activeSopId ? ganttDetail.steps : []}
+              steps={detailMatchesSop ? ganttDetail.steps : []}
               sopName={activeSop?.name ?? L("选择 SOP")}
               selectedStepId={selectedStepId}
               onSelectStep={(s) => { selectStep(s.id); setResultPanelOpen(true); }}
@@ -1115,7 +1210,7 @@ export default function App() {
           {boardView === "lane" && (
             <section className="card" data-testid="board-lane">
               {activeSop
-                ? <SopLaneCanvas sop={activeSop} steps={ganttDetail && ganttDetail.run.sopId === activeSop.id ? ganttDetail.steps : []}
+                ? <SopLaneCanvas sop={activeSop} steps={detailMatchesSop && ganttDetail.run.sopId === activeSop.id ? ganttDetail.steps : []}
                     onSelectStep={(s) => selectStep(s.id)} />
                 : <p className="empty">{L("先选一条 SOP。")}</p>}
             </section>
@@ -1128,9 +1223,9 @@ export default function App() {
                 autoFollow={autoFollow}
                 onToggleFollow={() => setAutoFollow((v) => !v)}
                 onClose={toggleResultPanel}
-                acceptance={ganttDetail?.acceptance ?? []}
-                gates={ganttDetail?.gates ?? []}
-                detail={ganttDetail?.run.id === activeGanttId ? ganttDetail : null}
+                acceptance={detailMatchesSop ? ganttDetail.acceptance : []}
+                gates={detailMatchesSop ? ganttDetail.gates : []}
+                detail={detailMatchesSop ? ganttDetail : null}
                 reviewMode={reviewMode}
                 busy={busy}
                 arbNote={arbNote}

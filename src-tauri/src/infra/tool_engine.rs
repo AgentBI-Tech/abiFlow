@@ -107,7 +107,8 @@ fn resolve_value(v: &Value, args: &Value, ks: &dyn KeyStore) -> AppResult<Value>
 pub fn connect_mcp(server_id: &str) -> AppResult<McpClient<Box<dyn McpTransport>>> {
     let builtin = matches!(server_id,
         crate::domain::builtin_mcp::FS_SERVER |
-        crate::domain::builtin_mcp::SHELL_SERVER | "builtin-browser");
+        crate::domain::builtin_mcp::SHELL_SERVER |
+        crate::domain::builtin_mcp::SHELL_EXEC_SERVER | "builtin-browser");
     let server = if builtin {
         // browser 走 stdio 子进程：node + 内置脚本（脚本随应用源码放 tests/fixtures，
         // 打包后位于 resources/builtin_browser_mcp.mjs；路径由 ABIFLOW_BROWSER_SCRIPT 覆盖）。

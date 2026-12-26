@@ -8,13 +8,21 @@ import type { RunDetail, StepRow } from "../lib/ipc";
 // 两种视图：顺序（按 seq 等分、色带首尾衔接，Mock 秒级完成也清晰）/ 时间（真实时间语义）。
 
 const KIND: Record<string, string> = {
-  agent_step: "agent", mcp_tool: "tool", human_gate: "human",
-  acceptance: "acceptance", condition: "other", start: "other", end: "other",
+  agent_step: "agent", mcp_tool: "tool", human_gate: "human", review_loop: "review",
+  acceptance: "acceptance", condition: "condition", start: "other", end: "other",
 };
 const KIND_LABEL: Record<string, string> = {
-  agent: "Agent", tool: "工具", human: "人工", acceptance: "验收", other: "其它",
+  agent: "Agent", tool: "工具", human: "人工", review: "人工",
+  acceptance: "验收", condition: "条件", other: "其它",
 };
 const kindLabel = (k: string) => L(KIND_LABEL[k] ?? k);
+// 与 SOP 画布、时间线保持一致的节点名称（展示类型名而非 n1/mcp_tool 原始 id）。
+const NODE_TYPE_LABEL: Record<string, string> = {
+  start: "开始", agent_step: "Agent 步骤", mcp_tool: "工具调用",
+  human_gate: "人工门", condition: "条件分支", acceptance: "验收门",
+  review_loop: "审阅循环", end: "结束",
+};
+const nodeLabel = (s: StepRow) => L(NODE_TYPE_LABEL[s.nodeType] ?? s.nodeType);
 
 function dur(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return "—";
@@ -171,21 +179,23 @@ export default function RunGantt({
             const p = pos(s);
             const d = s.startedAt ? (s.finishedAt ?? nowSec) - s.startedAt : 0;
             const live = isLive(s);
-            const pending = !s.startedAt;
+            const skipped = s.status === "skipped";
+            const pending = !s.startedAt && !skipped;
+            const durLabel = skipped ? L("已跳过") : pending ? L("待执行") : dur(d);
             return (
               <div key={s.id} className="gantt-row" data-step-id={s.id}>
                 <div className="gantt-label">
                   <span className="gantt-seq">{s.seq}</span>
                   <span className={`gantt-badge ${kind}`}>{kindLabel(kind)}</span>
-                  <span className="gantt-name">{s.nodeId ?? s.nodeType}</span>
-                  <span className="gantt-dur">{pending ? L("待执行") : dur(d)}</span>
+                  <span className="gantt-name">{nodeLabel(s)}</span>
+                  <span className="gantt-dur">{durLabel}</span>
                 </div>
                 <div className="gantt-track">
                   <button type="button"
-                    className={`gantt-bar ${kind} ${live ? "live" : ""} ${pending ? "pending" : ""} ${selected === s.id ? "sel" : ""}`}
+                    className={`gantt-bar ${kind} ${live ? "live" : ""} ${pending || skipped ? "pending" : ""} ${selected === s.id ? "sel" : ""}`}
                     style={{ left: `${p.left}%`, width: `${p.width}%` }}
                     data-bar-id={s.id}
-                    title={`${clock(s.startedAt)} · ${pending ? L("待执行") : dur(d)} · ${s.status}`}
+                    title={`${skipped ? L("已跳过") : clock(s.startedAt)} · ${durLabel} · ${s.status === "skipped" ? L("已跳过") : s.status}`}
                     onClick={() => { setSelected(s.id); if (onSelectStep) onSelectStep(s); }} />
                 </div>
               </div>
@@ -196,7 +206,7 @@ export default function RunGantt({
 
       <div className="gantt-summary">
         <span>{L("最长：")}{longest && (longest.finishedAt ?? nowSec) - (longest.startedAt ?? nowSec) > 0
-          ? `${longest.nodeId ?? longest.nodeType} · ${dur((longest.finishedAt ?? nowSec) - (longest.startedAt ?? nowSec))}`
+          ? `${nodeLabel(longest)} · ${dur((longest.finishedAt ?? nowSec) - (longest.startedAt ?? nowSec))}`
           : longest ? L("均 <1s（秒级时间戳）") : "—"}</span>
         <span>{L("并行区间：")}{parallel} {L("处")}</span>
         <span>{L("人工等待占比：")}{total > 0 ? `${((humanWait / total) * 100).toFixed(0)}%` : "—"}</span>
@@ -206,7 +216,7 @@ export default function RunGantt({
       {selStep && (
         <div className="gantt-detail" data-selected-step={selStep.id}>
           <div className="row">
-            <strong>{L("步骤")} {selStep.seq} · {selStep.nodeId ?? selStep.nodeType}</strong>
+            <strong>{L("步骤")} {selStep.seq} · {nodeLabel(selStep)}{selStep.nodeId ? ` (${selStep.nodeId})` : ""}</strong>
             <button className="close" onClick={() => setSelected(null)}>{L("关闭")}</button>
           </div>
           <dl className="detail-dl">

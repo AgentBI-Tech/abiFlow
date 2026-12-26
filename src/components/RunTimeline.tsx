@@ -19,8 +19,9 @@ const KIND_COLOR: Record<string, string> = {
   acceptance: "#059669", condition: "#0891b2", start: "#64748b", end: "#64748b", other: "#8e8e93",
 };
 const NODE_TYPE_LABEL: Record<string, string> = {
-  agent_step: "Agent 步骤", mcp_tool: "工具调用", human_gate: "人工门", review_loop: "审阅循环",
-  acceptance: "验收", condition: "条件", start: "开始", end: "结束",
+  start: "开始", agent_step: "Agent 步骤", mcp_tool: "工具调用",
+  human_gate: "人工门", condition: "条件分支", acceptance: "验收门",
+  review_loop: "审阅循环", end: "结束",
 };
 
 function duration(a: number | null, b: number | null): string {
@@ -40,8 +41,9 @@ export default function RunTimeline({
   selectedStepId?: string | null;
   onSelectStep: (s: StepRow) => void;
 }) {
-  const list = [...steps].sort((a, b) =>
-    (a.startedAt ?? 0) - (b.startedAt ?? 0) || a.seq - b.seq);
+  // 按 seq（SOP 拓扑执行序）排：skipped / 未开始节点 startedAt 为空，
+  // 若按时间排会把它们全部顶到最前面，看起来像顺序乱了。
+  const list = [...steps].sort((a, b) => a.seq - b.seq);
   return (
     <section className="card run-timeline" data-testid="run-timeline">
       <div className="row">
@@ -67,7 +69,7 @@ export default function RunTimeline({
                   <span className="tl-card-top">
                     <span className="tl-kind" style={{ color }}>{L(KIND_LABEL[kind])}</span>
                     <span className="tl-id">#{s.seq}</span>
-                    <span className="tl-status">{s.status}</span>
+                    <span className="tl-status">{s.status === "skipped" ? L("已跳过") : s.status}</span>
                   </span>
                   <strong className="tl-card-title">{L(NODE_TYPE_LABEL[s.nodeType] ?? s.nodeType)}</strong>
                   <span className="tl-card-meta">

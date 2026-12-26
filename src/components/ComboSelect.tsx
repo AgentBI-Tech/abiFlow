@@ -30,6 +30,8 @@ export default function ComboSelect({
   menuWidth = 180,
   iconSize = 13,
   chevronSize = 11,
+  searchable = false,
+  searchPlaceholder,
 }: {
   options: ComboOption[];
   value: string;
@@ -45,8 +47,12 @@ export default function ComboSelect({
   menuWidth?: number;
   iconSize?: number;
   chevronSize?: number;
+  /** 菜单顶部显示搜索框，按 label/value 过滤 */
+  searchable?: boolean;
+  searchPlaceholder?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -64,6 +70,7 @@ export default function ComboSelect({
       setPos({ top: r.bottom + 4, left: Math.max(8, Math.min(r.left, window.innerWidth - menuWidth)) });
     }
     setOpen((o) => !o);
+    if (open) setQuery("");
   };
 
   useEffect(() => {
@@ -114,7 +121,21 @@ export default function ComboSelect({
             role="listbox"
             style={{ top: pos.top, left: pos.left, minWidth: Math.max(menuWidth, 120) }}
           >
-            {options.map((o) => {
+            {searchable && (
+              <input
+                className="combo-search"
+                data-testid={testId ? `${testId}-search` : undefined}
+                autoFocus
+                value={query}
+                placeholder={searchPlaceholder ?? L("搜索…")}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            )}
+            <div className={searchable ? "combo-menu-list" : undefined}>
+            {options
+              .filter((o) => !query.trim() || (o.translate === false ? o.label : L(o.label))
+                .toLowerCase().includes(query.trim().toLowerCase()) || o.value.toLowerCase().includes(query.trim().toLowerCase()))
+              .map((o) => {
               const ItemIcon = o.Icon;
               const isDisabled = disabledValues.includes(o.value);
               return (
@@ -127,13 +148,14 @@ export default function ComboSelect({
                   aria-selected={o.value === value}
                   disabled={isDisabled}
                   className={o.value === value ? "on" : ""}
-                  onClick={() => { if (!isDisabled) { onChange(o.value); setOpen(false); } }}
+                  onClick={() => { if (!isDisabled) { onChange(o.value); setOpen(false); setQuery(""); } }}
                 >
                   {ItemIcon && <ItemIcon size={iconSize} strokeWidth={2} className={iconClassName?.(o.value)} />}
                   {o.translate === false ? o.label : L(o.label)}
                 </button>
               );
             })}
+            </div>
           </div>
         </>,
         document.body,

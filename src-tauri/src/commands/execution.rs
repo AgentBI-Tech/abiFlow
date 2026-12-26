@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use serde_json::json;
+use serde_json::{json, Value};
 use tauri::Manager;
 
 use crate::AppEventSource;
@@ -454,6 +454,15 @@ pub fn gate_list(app: tauri::AppHandle, pending_only: Option<bool>) -> AppResult
     store::list_gates(&conn, pending_only.unwrap_or(true))
 }
 
+/// 归档历史待办门（只写 archived_at，保留审计行与 run 状态；
+/// 不阻挡任何新的触发或推进）。older_than_secs 默认 24 小时，传 0 表示归档全部未裁决门。
+#[tauri::command]
+pub fn gate_archive_stale(app: tauri::AppHandle, older_than_secs: Option<i64>) -> AppResult<usize> {
+    let conn = open_db(&app)?;
+    let ttl = older_than_secs.unwrap_or(scheduler::STALE_GATE_TTL_SECS).max(0);
+    store::archive_gates_older_than(&conn, now_secs() - ttl)
+}
+
 #[tauri::command]
 pub fn gate_decide(
     app: tauri::AppHandle,
@@ -548,9 +557,35 @@ pub fn tool_list(
             read_only: s.read_only,
             visible,
             description,
+            arg_hints: {
+                let mut hints = Vec::new();
+                collect_arg_hints(&store::tool_config(&conn, &s.id)?, &mut hints);
+                hints
+            },
         });
     }
     Ok(out)
+}
+
+/// 递归提取 scope_json 字符串里的 {{arg:name}} 占位符（去重、保序）。
+fn collect_arg_hints(scope: &Value, out: &mut Vec<String>) {
+    match scope {
+        Value::String(s) => {
+            let mut rest = s.as_str();
+            while let Some(i) = rest.find("{{arg:") {
+                rest = &rest[i + 6..];
+                let Some(end) = rest.find("}}") else { break; };
+                let name = rest[..end].trim();
+                if !name.is_empty() && !out.iter().any(|x| x == name) {
+                    out.push(name.to_string());
+                }
+                rest = &rest[end + 2..];
+            }
+        }
+        Value::Object(m) => for v in m.values() { collect_arg_hints(v, out); },
+        Value::Array(a) => for v in a { collect_arg_hints(v, out); },
+        _ => {}
+    }
 }
 
 /// 列出全部授权（管理视图，不受可见性过滤）。
@@ -686,6 +721,10 @@ pub fn template_create(
 ) -> AppResult<String> {
     let conn = open_db(&app)?;
     let detail = store::run_detail(&conn, &payload.run_id)?;
+    // shell-exec 允许写进 SOP，但禁止固化成可导出的模板。
+    if crate::domain::shell_exec::contains_exec_tool(detail.run.definition_snapshot.as_deref().unwrap_or("{}")) {
+        return Err(AppError::RiskBlocked("含本机命令执行工具的 SOP 不允许固化为模板".into()));
+    }
     let corrections = store::list_corrections(&conn, None)?;
     let acc: Vec<serde_json::Value> = detail
         .acceptance
@@ -720,6 +759,10 @@ pub fn template_export(app: tauri::AppHandle, id: String) -> AppResult<Vec<u8>> 
         .into_iter()
         .find(|t| t.id == id)
         .ok_or_else(|| AppError::NotFound(format!("模板 {}", id)))?;
+    // 纵深防御：历史模板若含 shell-exec，一律拒绝导出。
+    if crate::domain::shell_exec::contains_exec_tool(&t.sop_snapshot) {
+        return Err(AppError::RiskBlocked("含本机命令执行工具的模板不允许导出".into()));
+    }
     let bundle = TemplateBundle {
         manifest_schema: experience::MANIFEST_SCHEMA,
         name: t.name,
@@ -771,6 +814,9 @@ pub fn template_reuse(
         .ok_or_else(|| AppError::NotFound(format!("模板 {}", payload.template_id)))?;
     if !t.validated {
         return Err(AppError::InvalidInput("模板未实测通过（validated=0），不得复用上岗".into()));
+    }
+    if crate::domain::shell_exec::contains_exec_tool(&t.sop_snapshot) {
+        return Err(AppError::RiskBlocked("含本机命令执行工具的模板不允许复用".into()));
     }
     let def: serde_json::Value = serde_json::from_str(&t.sop_snapshot)
         .map_err(|e| AppError::InvalidInput(format!("模板定义非法：{}", e)))?;

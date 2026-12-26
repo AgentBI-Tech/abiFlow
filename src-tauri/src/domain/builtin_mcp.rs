@@ -16,6 +16,7 @@ use crate::models::{AppError, AppResult};
 /// 内置 server id（写入 mcp_servers.json 与 tools.scope_json）。
 pub const FS_SERVER: &str = "builtin-filesystem";
 pub const SHELL_SERVER: &str = "builtin-shell";
+pub const SHELL_EXEC_SERVER: &str = crate::domain::shell_exec::EXEC_SERVER;
 
 const SHELL_TIMEOUT_SECS: u64 = 10;
 const SHELL_OUTPUT_LIMIT: usize = 64 * 1024;
@@ -48,6 +49,26 @@ pub fn tools_list(server_id: &str) -> AppResult<Value> {
             })),
             tool("allowlist", "查看当前允许的命令白名单", json!({"type":"object","properties":{}})),
         ],
+        SHELL_EXEC_SERVER => vec![
+            tool("run", "执行本机命令（默认 argv 不经 shell；可选 shell/平台命令/黑名单/超时/输出上限/确认门）", json!({
+                "type":"object",
+                "properties":{
+                    "command":{"type":"string"},
+                    "args":{"type":"array","items":{"type":"string"}},
+                    "shell":{"type":"boolean"},
+                    "shell_bin":{"type":"string"},
+                    "commands":{"type":"object","properties":{
+                        "linux":{"type":"string"},"macos":{"type":"string"},"windows":{"type":"string"}
+                    }},
+                    "cwd":{"type":"string"},
+                    "timeout_s":{"type":"integer"},
+                    "max_output_bytes":{"type":"integer"},
+                    "confirm":{"type":"boolean"},
+                    "blocked":{"type":"array","items":{"type":"string"}}
+                }
+            })),
+            tool("policy", "查看全局破坏性命令黑名单与当前平台", json!({"type":"object","properties":{}})),
+        ],
         other => return Err(AppError::McpUnavailable(format!("未知内置 server：{}", other))),
     };
     Ok(json!({ "tools": tools }))
@@ -63,6 +84,14 @@ pub fn tools_call(server_id: &str, name: &str, args: &Value, app_data_dir: &Path
     match server_id {
         FS_SERVER => fs_call(name, args, &fs_root(app_data_dir)),
         SHELL_SERVER => shell_call(name, args),
+        SHELL_EXEC_SERVER => match name {
+            "run" => crate::domain::shell_exec::call(args, app_data_dir),
+            "policy" => Ok(text_result(json!({
+                "platform": crate::domain::shell_exec::platform_key(),
+                "blocked": crate::domain::shell_exec::GLOBAL_BLOCKED
+            }).to_string())),
+            other => Err(AppError::McpUnavailable(format!("shell-exec 无此工具：{}", other))),
+        },
         other => Err(AppError::McpUnavailable(format!("未知内置 server：{}", other))),
     }
 }

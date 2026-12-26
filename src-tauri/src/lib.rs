@@ -152,6 +152,7 @@ pub fn run() {
             commands::execution::run_retry,
             commands::execution::run_arbitrate,
             commands::execution::gate_list,
+            commands::execution::gate_archive_stale,
             commands::execution::gate_decide,
             commands::execution::dashboard_get,
             commands::execution::scheduler_tick,

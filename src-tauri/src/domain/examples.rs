@@ -299,15 +299,15 @@ pub fn install_shopify_readonly(conn: &rusqlite::Connection) -> AppResult<Vec<St
 }
 
 /// 内置 MCP server 工具 id 白名单（安装 / 单卸 / 全卸共用，避免列表漂移）。
-pub const BUILTIN_TOOL_IDS: [&str; 5] = [
-    "builtin:fs-read", "builtin:fs-list", "builtin:shell-run",
+pub const BUILTIN_TOOL_IDS: [&str; 6] = [
+    "builtin:fs-read", "builtin:fs-list", "builtin:shell-run", "builtin:shell-exec",
     "builtin:browser-navigate", "builtin:browser-snapshot",
 ];
 
 /// 内置 MCP server 工具组（2026-11-28）：filesystem / shell / browser。
 /// gateway 授权面 = public，工具标 read_only（browser 交互也不写真店）。
 fn builtin_tool_defs() -> Vec<ToolDefPayload> {
-    use crate::domain::builtin_mcp::{FS_SERVER, SHELL_SERVER};
+    use crate::domain::builtin_mcp::{FS_SERVER, SHELL_EXEC_SERVER, SHELL_SERVER};
     vec![
         ToolDefPayload {
             id: "builtin:fs-read".into(), title: "内置文件读取（sandbox）".into(),
@@ -327,6 +327,13 @@ fn builtin_tool_defs() -> Vec<ToolDefPayload> {
             id: "builtin:shell-run".into(), title: "内置只读命令（白名单）".into(),
             risk: "low".into(), server: SHELL_SERVER.into(), command: "mcp".into(),
             scope: json!({"kind":"mcp","server":SHELL_SERVER,"tool":"run","read_only":true,"plane":"public"}),
+            enabled: true,
+            description: None,
+        },
+        ToolDefPayload {
+            id: "builtin:shell-exec".into(), title: "本机命令执行（跨平台·默认需确认）".into(),
+            risk: "high".into(), server: SHELL_EXEC_SERVER.into(), command: "mcp".into(),
+            scope: json!({"kind":"mcp","server":SHELL_EXEC_SERVER,"tool":"run","read_only":false,"plane":"public"}),
             enabled: true,
             description: None,
         },
@@ -351,6 +358,10 @@ fn install_builtin_tool_def(conn: &rusqlite::Connection, t: &ToolDefPayload) -> 
     let scope = serde_json::to_string(&t.scope)
         .map_err(|e| crate::models::AppError::InvalidInput(e.to_string()))?;
     store::upsert_tool(conn, &t.id, &t.server, &t.command, &t.title, &t.risk, &scope, t.enabled)?;
+    // 本机命令执行默认不授权：安装后需在「工具与权限」手动开 grant，并默认每次执行前人工确认。
+    if t.id == crate::domain::shell_exec::EXEC_TOOL_ID {
+        return Ok(());
+    }
     for m in [Mode::Plan, Mode::Build, Mode::Review] {
         store::upsert_tool_grant(conn, &t.id, m, true, &["public".into()])?;
     }
